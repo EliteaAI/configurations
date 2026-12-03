@@ -22,11 +22,11 @@ permissions:
 
 jobs:
   scan:
-    uses: EliteaAI/actions/.github/workflows/ai-code-scan.yml@97d8780e88e5f95be84b86be0f780fb6e455627b # main (EliteaAI/actions#6)
+    uses: EliteaAI/actions/.github/workflows/ai-code-scan.yml@441680fae4472bdebd3d542db125f629a82e84d0 # main (EliteaAI/actions#6)
     with:
       mode: ${{ inputs.mode || 'prs' }}
       arg: ${{ inputs.arg }}
-    # Only the secrets the scan needs (not `inherit`).
+    # Only the secrets the scan needs (not `inherit`): the Elitea stage key and URL.
     secrets:
-      ANTHROPIC_BASE_URL: ${{ secrets.ANTHROPIC_BASE_URL }}
-      ANTHROPIC_AUTH_TOKEN: ${{ secrets.ANTHROPIC_AUTH_TOKEN }}
+      ELITEA_API_KEY_STAGE: ${{ secrets.ELITEA_API_KEY_STAGE }}
+      DEPLOYMENT_URL_STAGE: ${{ secrets.DEPLOYMENT_URL_STAGE }}
