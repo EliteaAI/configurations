@@ -127,7 +127,8 @@ class Harness:
                 ADMIN_MANAGED_TYPES=self.registry.ADMIN_MANAGED_TYPES)
         _module(f"{API_PACKAGE}.tracing_access", can_manage_tracing=lambda *_: True,
                 can_manage_stored_login=lambda *_: True, stored_login_changed=lambda *_: False,
-                is_tracing_type=lambda _type: False)
+                is_tracing_type=lambda _type: False, is_project_settings_type=lambda _type: False,
+                can_manage_project_settings=lambda *_: True)
         _module(f"{API_PACKAGE}.utils", get_configurations=record("list", {}),
                 create_configuration=record("create", {"id": 1}),
                 update_configuration=record("update", {"id": 1}),
@@ -285,7 +286,6 @@ def utils(registry):
     _module(f"{package}.models.pd.registry", CONFIG_TYPE_REGISTRY=registry.CONFIG_TYPE_REGISTRY,
             owned_entry=registry.owned_entry, ADMIN_MANAGED_TYPES=registry.ADMIN_MANAGED_TYPES)
     _module(f"{package}.folder_access", folder_exclusion_clause=None)
-    _module(f"{package}.llm_model_profiles", check_llm_model_profile_bounds=None)
     # Admin-app credentials (#7149) are not involved in these writes
     _module(f"{package}.oauth_apps", OAUTH_APP_TOOLKIT_TYPES=(), apply_oauth_app=lambda *_: None,
             record_login_client=lambda *_: None, reject_shared=lambda *_: None,

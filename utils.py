@@ -15,9 +15,11 @@ from .models.pd.configuration import (
 from .models.pd.registry import CONFIG_TYPE_REGISTRY, owned_entry
 from .exceptions import ConfigurationError, handle_validation_error
 from .folder_access import folder_exclusion_clause
-from .llm_model_profiles import check_llm_model_profile_bounds
 from .oauth_apps import OAUTH_APP_TOOLKIT_TYPES, apply_oauth_app, record_login_client, reject_shared, resolve_on_use, strip_app_client_fields, decorate_credentials
 from .models.pd.registry import ADMIN_MANAGED_TYPES
+
+# Credentials whose login only Main reads and writes (refresh token never expanded into toolkits)
+SERVER_SAVED_LOGIN_TYPES = frozenset({"mcp_login"})
 
 
 def parse_ids_filter(ids: str | list | None, max_ids: int = 100) -> list[int]:
@@ -128,7 +130,6 @@ def create_configuration(payload: dict, owner: str | None = None) -> Configurati
         raise handle_validation_error(ve)
     except ValueError as e:
         raise ConfigurationError("payload", str(e))
-    check_llm_model_profile_bounds(parsed.type, parsed.data)
 
     if not parsed._entry.model:
         # Extract data properties from the full config schema
@@ -268,6 +269,51 @@ def tier_default_updates(previous_data: dict, data: dict, project_id: int, secre
     return updates
 
 
+# A stored login (refresh_token) was issued for these settings: once one changes, the token is refused
+# by the identity provider or belongs to another app, so an edit that keeps the old token drops it (#7491)
+LOGIN_BOUND_FIELDS = ('url', 'tenant_id', 'client_id', 'client_secret', 'oauth_discovery_endpoint',
+                      'oauth_app_id', 'token_endpoint', 'resource')
+
+
+def _is_secret_reference(value) -> bool:
+    return isinstance(value, str) and value.startswith('{{secret.') and value.endswith('}}')
+
+
+def _bound_value_changed(old, new, unsecret=None) -> bool:
+    old = old.get_secret_value() if isinstance(old, SecretStr) else old
+    new = new.get_secret_value() if isinstance(new, SecretStr) else new
+    old, new = (v.strip() if isinstance(v, str) else v for v in (old, new))
+    if (old or None) == (new or None):
+        return False
+    # A retyped secret replaces the vault reference: compare what the reference holds
+    if unsecret and _is_secret_reference(old) and isinstance(new, str) and not _is_secret_reference(new):
+        try:
+            return unsecret(old) != new
+        except Exception:  # pylint: disable=W0703
+            return True
+    return True
+
+
+def _unsecret_value(project_id: int, reference: str):
+    return VaultClient(project_id).unsecret({'value': reference})['value']
+
+
+def drop_unbound_login(previous_data: dict | None, new_data: dict | None, unsecret=None) -> str | None:
+    """Remove the stored login from ``new_data`` when the write keeps it but changes a setting it is bound to.
+
+    Returns the dropped refresh token (as stored), or None. A write that itself sets or clears the login
+    (Login, Logout, token rotation) is left alone.
+    """
+    previous, new = previous_data or {}, new_data
+    old_login = previous.get('refresh_token')
+    if not old_login or not isinstance(new, dict) or new.get('refresh_token') != old_login:
+        return None
+    if not any(_bound_value_changed(previous.get(k), new.get(k), unsecret) for k in LOGIN_BOUND_FIELDS):
+        return None
+    new.pop('refresh_token', None)
+    return old_login
+
+
 def update_configuration(project_id: int, config_id: int, update_payload: dict,
                          expected_generation: int | None = None, owner: str | None = None) -> dict:
     """
@@ -298,12 +344,17 @@ def update_configuration(project_id: int, config_id: int, update_payload: dict,
 
         old_elitea_title = config.elitea_title
         previous_data = dict(config.data or {})
-        
+        dropped_login = None
+
         # If data is being updated, handle secret fields
         if 'data' in update_payload:
             # Get the configuration type registry entry
             entry = CONFIG_TYPE_REGISTRY.get(config.type)
             strip_app_client_fields(config.type, update_payload['data'], project_id, previous=config.data)
+            dropped_login = drop_unbound_login(previous_data, update_payload['data'],
+                                               unsecret=lambda ref: _unsecret_value(project_id, ref))
+            if dropped_login:
+                log.info(f'Credential {config_id} in project {project_id}: login settings changed, stored login removed')
             if config.type in OAUTH_APP_TOOLKIT_TYPES:
                 meta = record_login_client(config.type, update_payload['data'], config.data,
                                            update_payload.get('meta', config.meta), project_id)
@@ -316,7 +367,6 @@ def update_configuration(project_id: int, config_id: int, update_payload: dict,
                         validated = entry.model.model_validate(update_payload['data'])
                     except ValidationError as ve:
                         raise handle_validation_error(ve)
-                    check_llm_model_profile_bounds(config.type, update_payload['data'])
                     if config.type == 'llm_model' and 'description' in update_payload['data']:
                         update_payload['data']['description'] = validated.description
 
@@ -378,6 +428,12 @@ def update_configuration(project_id: int, config_id: int, update_payload: dict,
                 except Exception as e:
                     log.warning(f"Failed to set tier defaults for updated model: {e}")
 
+            if _is_secret_reference(dropped_login):
+                try:
+                    purge_secrets(project_id=project_id, secrets_to_delete={dropped_login})
+                except Exception:  # pylint: disable=W0703
+                    log.warning(f'Credential {config_id}: the removed login was not purged from the vault')
+
             result = ConfigurationDetails.model_validate(config).model_dump(mode='json')
             if 'data' in update_payload or config.type in {'auto_routing', 'environment_settings'}:
                 event_manager.fire_event('configuration_updated', {**result, 'previous_data': previous_data})
@@ -425,6 +481,11 @@ def _merge_configuration(payload: dict, config: Configuration, public_project_id
     # credential takes its client from that app; the credential's own project decides (R6)
     resolve_on_use(payload, config, config.project_id)
     apply_oauth_app(payload, config.type, config.project_id, unsecret)
+
+    if config.type in SERVER_SAVED_LOGIN_TYPES:
+        # The long-lived login stays in Main (read only via get_stored_login), never in an expanded toolkit
+        payload['saved_login'] = bool(payload.pop('refresh_token', None))
+        payload.pop('client_secret', None)
 
     payload['configuration_uuid'] = str(config.uuid)
     payload['configuration_project_id'] = config.project_id
@@ -553,7 +614,91 @@ def expand_configuration(payload: dict, current_project_id: int, user_id: int = 
             expand_configuration(payload[k], current_project_id=current_project_id, user_id=user_id, unsecret=unsecret, already_done=already_done)
 
 STORED_LOGIN_FIELDS = ("refresh_token", "client_id", "client_secret", "oauth_discovery_endpoint",
-                       "scopes", "url", "tenant_id")
+                       "scopes", "url", "tenant_id", "token_endpoint", "resource", "used_dcr", "account")
+# Fields a server-side login save may write; everything else on the credential is left as the user set it
+SAVABLE_LOGIN_FIELDS = frozenset({"refresh_token", "client_id", "client_secret", "token_endpoint", "resource",
+                                  "used_dcr", "account", "scopes"})
+
+
+def _find_login_configuration(project_id: int, configuration_uuid: str, expected_type: str):
+    import uuid as uuid_lib
+    try:
+        uuid_value = uuid_lib.UUID(str(configuration_uuid))
+    except (TypeError, ValueError):
+        return None
+    with db.get_session(project_id) as session:
+        config = session.query(Configuration).filter_by(uuid=uuid_value, type=expected_type).first()
+        return (config.id, config.generation, dict(config.data or {})) if config else None
+
+
+def save_stored_login(project_id: int, configuration_uuid: str, expected_type: str, fields: dict,
+                      expected_refresh_token: str | None = None) -> bool:
+    """Write login fields of a credential in its own project; False when it is gone or was re-logged meanwhile."""
+    if expected_refresh_token is not None:
+        # A token rotation only ever replaces the refresh token, for any stored-login type
+        fields = {"refresh_token": fields.get("refresh_token")}
+    elif expected_type not in SERVER_SAVED_LOGIN_TYPES:
+        return False
+    found = _find_login_configuration(project_id, configuration_uuid, expected_type)
+    if not found:
+        return False
+    config_id, generation, data = found
+    if expected_refresh_token is not None:
+        # Rotation write-back: skip when someone re-logged or logged out since this refresh started
+        current = VaultClient(project_id).unsecret({"refresh_token": data.get("refresh_token")})["refresh_token"]
+        if current != expected_refresh_token:
+            return False
+    previous_secrets = {v for k, v in data.items() if k in fields and fields[k] != v
+                        and isinstance(v, str) and v.startswith('{{secret.')}
+    data.update({k: v for k, v in fields.items() if k in SAVABLE_LOGIN_FIELDS})
+    data = {k: v for k, v in data.items() if v is not None}
+    try:
+        update_configuration(project_id, config_id, {"data": data}, expected_generation=generation)
+    except ConfigurationError as e:
+        if e.field == "generation":
+            return False
+        raise
+    if previous_secrets:
+        try:
+            purge_secrets(project_id=project_id, secrets_to_delete=previous_secrets)
+        except Exception:  # pylint: disable=W0703
+            log.warning("save_stored_login: old secrets of %s were not purged", configuration_uuid)
+    return True
+
+
+def _retry_clear(project_id: int, configuration_uuid: str, expected_type: str) -> bool:
+    try:
+        return clear_stored_login(project_id, configuration_uuid, expected_type, _retry=False)
+    except ConfigurationError:
+        return False
+
+
+def clear_stored_login(project_id: int, configuration_uuid: str, expected_type: str, _retry: bool = True) -> bool:
+    """Log out: drop the refresh token (and a dynamically registered client, which is useless without it)."""
+    found = _find_login_configuration(project_id, configuration_uuid, expected_type)
+    if not found:
+        return False
+    config_id, generation, data = found
+    drop = {"refresh_token", "account"}
+    if data.get("used_dcr"):
+        drop |= {"client_id", "client_secret", "used_dcr"}
+    old_secrets = {v for k, v in data.items() if k in drop and isinstance(v, str) and v.startswith('{{secret.')}
+    try:
+        update_configuration(project_id, config_id, {"data": {k: v for k, v in data.items() if k not in drop}},
+                             expected_generation=generation)
+    except ConfigurationError as e:
+        if e.field != "generation":
+            raise
+        if not _retry:
+            raise
+        # A token rotation landed meanwhile: retry once on the fresh row
+        return _retry_clear(project_id, configuration_uuid, expected_type)
+    if old_secrets:
+        try:
+            purge_secrets(project_id=project_id, secrets_to_delete=old_secrets)
+        except Exception:  # pylint: disable=W0703
+            log.warning("clear_stored_login: old secrets of %s were not purged", configuration_uuid)
+    return True
 
 
 def get_stored_login(project_id: int, user_id, configuration_uuid: str, expected_type: str):
@@ -590,7 +735,7 @@ def get_stored_login(project_id: int, user_id, configuration_uuid: str, expected
         if not data.get("refresh_token"):
             return None
         login = {key: data.get(key) for key in STORED_LOGIN_FIELDS}
-        login.update(configuration_uuid=str(config.uuid), type=config.type)
+        login.update(configuration_uuid=str(config.uuid), type=config.type, project_id=config.project_id)
         return login
     return None
 
@@ -888,6 +1033,7 @@ def get_configurations(
     sort_by: str = "created_at",
     sort_order: str = "desc",
     ids: str = None,
+    elitea_title: str = None,
 ):
     from .local_tools import rpc_manager
 
@@ -923,6 +1069,8 @@ def get_configurations(
             project_query = project_query.filter(Configuration.section.in_(section_filter))
         if query:
             project_query = project_query.filter(Configuration.label.ilike(f"%{query}%"))
+        if elitea_title:
+            project_query = project_query.filter(Configuration.elitea_title == elitea_title)
 
         # Folder-level permissions (#6524): applied before count/pagination so the
         # total and the page slice both exclude no-access folders.
@@ -1031,6 +1179,8 @@ def get_configurations(
                 shared_query = shared_query.where(Configuration.type.in_(type_filter))
             if section_filter:
                 shared_query = shared_query.where(Configuration.section.in_(section_filter))
+            if elitea_title:
+                shared_query = shared_query.where(Configuration.elitea_title == elitea_title)
 
             # Apply sorting to shared query
             sort_column = getattr(Configuration, sort_by, Configuration.created_at)

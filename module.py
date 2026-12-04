@@ -88,10 +88,6 @@ class Module(module.ModuleModel):
             this.for_module("admin").module.register_admin_task(
                 "migrate_service_prompt_generate_eval_dimensions", migrate_eval_dim_prompt
             )
-            backfill_reasoning = self._wrap_admin_task(Method, "backfill_llm_model_reasoning_profiles", self)
-            this.for_module("admin").module.register_admin_task(
-                "backfill_llm_model_reasoning_profiles", backfill_reasoning, group="R-2.0.7",
-            )
             add_generation = self._wrap_admin_task(Method, "add_configuration_generation_column", self)
             this.for_module("admin").module.register_admin_task(
                 "add_configuration_generation_column", add_generation, group="R-2.0.8",
@@ -101,6 +97,19 @@ class Module(module.ModuleModel):
             )
             this.for_module("admin").module.register_admin_task(
                 "migrate_service_prompt_project_context", migrate_project_context_prompts, group="R-2.0.8",
+            )
+            migrate_pipeline_prompts = self._wrap_admin_task(
+                Method, "migrate_service_prompt_pipeline_authoring", self
+            )
+            this.for_module("admin").module.register_admin_task(
+                "migrate_service_prompt_pipeline_authoring", migrate_pipeline_prompts, group="R-2.0.9",
+            )
+            migrate_application_draft_prompts = self._wrap_admin_task(
+                Method, "migrate_service_prompt_application_draft", self
+            )
+            this.for_module("admin").module.register_admin_task(
+                "migrate_service_prompt_application_draft", migrate_application_draft_prompts,
+                group="R-2.0.9",
             )
         except Exception as e:
             log.exception("Failed to register admin tasks: %s", e)
@@ -118,13 +127,16 @@ class Module(module.ModuleModel):
                 self.migrate_service_prompt_generate_eval_dimensions,
             )
             this.for_module("admin").module.unregister_admin_task(
-                "backfill_llm_model_reasoning_profiles", self.backfill_llm_model_reasoning_profiles
-            )
-            this.for_module("admin").module.unregister_admin_task(
                 "add_configuration_generation_column", self.add_configuration_generation_column
             )
             this.for_module("admin").module.unregister_admin_task(
                 "migrate_service_prompt_project_context", self.migrate_service_prompt_project_context
+            )
+            this.for_module("admin").module.unregister_admin_task(
+                "migrate_service_prompt_pipeline_authoring", self.migrate_service_prompt_pipeline_authoring
+            )
+            this.for_module("admin").module.unregister_admin_task(
+                "migrate_service_prompt_application_draft", self.migrate_service_prompt_application_draft
             )
         except Exception as e:
             log.exception("Failed to unregister admin tasks: %s", e)
