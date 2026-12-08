@@ -2687,7 +2687,7 @@ Return a single JSON object (no markdown fences, no prose) with these keys:
 - Return ONLY the JSON object, no explanations, no code fences."""
 
 
-PIPELINE_AUTHORING_REFERENCE_DEFAULT_PROMPT = """# Pipeline Authoring Reference
+_PIPELINE_AUTHORING_REFERENCE_V3 = """# Pipeline Authoring Reference
 
 ## Overview
 A pipeline is a LangGraph-based workflow defined as YAML. The top-level keys are `nodes` (a list)
@@ -3036,7 +3036,626 @@ nodes:
 """
 
 
-GENERATE_PIPELINE_DRAFT_DEFAULT_PROMPT = """You are an expert pipeline architect for the Elitea AI platform.
+PIPELINE_AUTHORING_REFERENCE_DEFAULT_PROMPT = r"""# Pipeline YAML: the shape
+
+A pipeline is a graph of nodes. The runtime starts at `entry_point`, runs a node, follows its
+edge, and stops when a path reaches `END`.
+
+```yaml
+entry_point: classify          # id of the first node; required (a router/decision/hitl first is allowed)
+state:                         # optional; variables the nodes read and write
+  input: {type: str}           # the user's message (always present)
+  messages: {type: list}       # chat history (always present); keep it when you declare state
+  intent: {type: str, value: ""}
+nodes:
+  - id: classify               # unique; use letters, digits, _ and - (other characters are dropped)
+    type: llm
+    input: [input]             # state variables this node reads
+    output: [intent]           # state variables this node writes
+    structured_output: true
+    input_mapping:
+      system: {type: fixed, value: 'Classify the request. Return JSON {"intent": "bug" or "question"}.'}
+      task: {type: fstring, value: "Request: {input}"}
+    transition: route          # next node id, or END
+  - id: route
+    type: router
+    input: [intent]
+    condition: "{% if intent == 'bug' %}file_bug{% else %}answer{% endif %}"
+    routes: [file_bug, answer]
+    default_output: answer
+  - id: file_bug
+    type: llm
+    input: [input]
+    output: [messages]
+    input_mapping:
+      task: {type: fstring, value: "Write a short bug report for: {input}"}
+    transition: END
+  - id: answer
+    type: llm
+    input: [input]
+    output: [messages]
+    input_mapping:
+      task: {type: fstring, value: "Answer: {input}"}
+    transition: END
+```
+
+## Values in input_mapping
+
+Every entry is a `{type, value}` block:
+
+| type | value is | example |
+|---|---|---|
+| `fixed` | a literal | `{type: fixed, value: "PROJ"}` |
+| `variable` | the name of a state variable | `{type: variable, value: ticket_id}` |
+| `fstring` | text with `{var}` placeholders | `{type: fstring, value: "Fix {ticket_id}"}` |
+
+List every `{var}` you use in the node's `input`. Write literal braces as `{{` and `}}`.
+
+## Edges
+
+- Most nodes: `transition: <node id>` or `transition: END`. A node with no transition ends the run.
+- `router`: `routes: [ids]` + `default_output`. `decision`: `nodes: [ids]` + `default_output`.
+- `hitl`: `routes: {approve: <id>, reject: <id or END>, edit: <id>}`.
+- `END` is a target, never a node. Do not add a node with `type: END`.
+- A target that is not a node id does not fail the build: the run silently stops there.
+
+## State
+
+- `input` and `messages` always exist, and so do `last_tool_outcome` and `tool_outcomes` (set by
+  every tool node; read them, never write them). Other variables need a `state` entry with a type
+  (`str`, `int`, `float`, `bool`, `list`, `dict`).
+- Pass intermediate results through typed variables. Write `messages` only in the node that
+  produces the answer the user sees: every llm or agent node that reads `messages` re-sends the
+  whole history.
+
+## Tools, agents and MCP
+
+A `toolkit`, `mcp` or `agent` node calls something attached to the pipeline. Set `tool` to the
+exact tool (or agent) name and `toolkit_name` to the attached toolkit or MCP server. The runtime
+reads `tool`; a `name` field is ignored. Map the tool's real parameter names in `input_mapping`.
+
+## Node types
+
+- `llm`: Call a language model, with or without tools; free-form or structured output.
+- `agent`: Delegate a task to an agent or pipeline attached to this pipeline.
+- `toolkit`: Call one tool of an attached toolkit directly, without an LLM.
+- `mcp`: Call one tool of an attached MCP server directly, without an LLM.
+- `code`: Run Python in the sandbox; read state with elitea_state, return a dict.
+- `router`: Branch on a Jinja2 template over state, without an LLM.
+- `decision`: Let an LLM choose the next node from a list, guided by a description.
+- `hitl`: Pause for a person to approve, reject or edit, then route on the choice.
+- `state_modifier`: Render a Jinja2 template from state into one state variable.
+
+Do not use in new pipelines: `printer`, `custom`, `indexer`, `function`, `tool`, `loop`, `loop_from_tool`, `pipeline`, `subgraph`. Load `node:<type>` for any of them to see what to use instead.
+
+---
+
+# Designing a pipeline
+
+## Agent or pipeline
+
+- **Agent**: one model with tools, deciding the steps itself. For open-ended, conversational or
+  exploratory work with no fixed order.
+- **Pipeline**: fixed steps and branches, explicit state, the same result every run. For
+  "fetch, extract, check, branch, report" work, scheduled jobs and anything repeated often.
+- **Pipeline that calls agents**: a fixed backbone where some steps need their own reasoning and
+  tools. Each agent it calls should be a simple agent; to nest further, nest pipelines.
+
+When both fit, prefer the pipeline for anything that runs repeatedly: every model call adds time,
+cost and variation.
+
+## Pick the cheapest node that can do the step
+
+| Step | Node |
+|---|---|
+| Format or combine values | `state_modifier` |
+| Parse, compute, validate, build exact strings | `code` |
+| Branch on a value | `router` |
+| Call one tool | `toolkit` / `mcp` |
+| Understand or write language | `llm` |
+| A sub-task needing its own tools and reasoning | `agent` |
+| Branch on meaning | `decision` |
+| A person must approve | `hitl` (interactive pipelines only) |
+
+Common swaps: an `llm` that formats text -> `state_modifier`; an `llm` that parses JSON -> `code`;
+a `decision` on keywords -> `router`; an `agent` that only fetches -> `toolkit`.
+
+## Rules of thumb
+
+- Start with a node that validates and parses the input (`pattern:validate_input`).
+- Every path ends at END; give every router and decision a `default_output`.
+- Every node that can set an `error` is followed by a router that checks it; otherwise the
+  pipeline carries on with nothing and reports success.
+- Pass data through typed state variables; write `messages` only for the final answer.
+- Put ids, URLs and settings in `state` with defaults rather than inside node text.
+- Report successes and failures; never drop failed items silently.
+- Loops need a step limit that covers them (about 4 steps per item).
+
+---
+
+# llm
+
+**Status:** current
+**Required:** `input_mapping.system` or `input_mapping.task`
+**Optional:** `input`, `output`, `structured_output`, `tool_names`, `tool_execution_timeout`, `input_mapping.chat_history`
+**Defaults:** `input: [messages]`, `structured_output: false`
+**Next node via:** `transition`
+
+Use for generation, summarising, rewriting, classification or extraction, and reasoning that
+calls tools. Use `router` for branching on a value, `decision` to let a model pick the next node,
+`state_modifier` or `code` for transforms without a model, `agent` to delegate to an existing agent.
+
+## How it behaves
+
+- `system` is the instruction, `task` the request; give at least one. `chat_history` is optional:
+  `{type: variable, value: messages}` shares the conversation, `{type: fixed, value: []}` starts clean.
+  Without any mapping the node sends only the chat history.
+- `structured_output: true`: the model must return JSON whose keys are the `output` variables;
+  each key is a required field. Describe every key and its allowed values in `system`.
+- `tool_names: {<toolkit_name>: [tool, ...]}` binds tools the model may call. Bind only what this
+  node needs. Without `tool_names` a pipeline llm node gets no tools.
+- `tool_execution_timeout` (seconds) caps each tool call.
+
+## Example: extract into typed variables
+
+```yaml
+- id: extract_fields
+  type: llm
+  input: [ticket_text]
+  output: [title, priority]
+  structured_output: true
+  input_mapping:
+    system: {type: fixed, value: 'Return JSON {"title": short title, "priority": one of P1, P2, P3}.'}
+    task: {type: fstring, value: "Ticket:\n{ticket_text}"}
+    chat_history: {type: fixed, value: []}
+  transition: END
+```
+
+## Example: final answer with tools
+
+```yaml
+- id: investigate
+  type: llm
+  input: [repo, messages]
+  output: [messages]
+  input_mapping:
+    system: {type: fixed, value: You investigate repositories. Use the tools when needed.}
+    task: {type: fstring, value: "List open security alerts in {repo}."}
+    chat_history: {type: variable, value: messages}
+  tool_names:
+    github: [list_open_issues, get_repo_details]
+  transition: END
+```
+
+## Mistakes
+
+- `messages` in the `output` of a `structured_output: true` node: the model never returns it, so
+  the whole structured result is dropped and every output variable ends up empty.
+- A `{var}` used in `task` but missing from `input`.
+- A `tool_names` toolkit that is not attached to the pipeline binds nothing, silently.
+- Routing large or exact data (links, ids, long text) through a model: it truncates and invents.
+  Build exact strings in a `code` node.
+
+---
+
+# agent
+
+**Status:** current
+**Required:** `tool`, `input_mapping.task`
+**Optional:** `toolkit_name`, `input`, `output`, `input_mapping.chat_history`
+**Defaults:** `input: [messages]`
+**Next node via:** `transition`
+
+Use to hand a sub-task to an agent or pipeline attached to this pipeline; it runs its own
+reasoning loop with its own tools. Use `llm` for a single model call, `toolkit`/`mcp` for one tool
+call. Nested pipelines are called this way too (the `pipeline` node type is removed).
+
+## How it behaves
+
+- `tool` is the attached agent's name; `toolkit_name` is optional and only disambiguates two
+  tools with the same name. A `name` field is not read.
+- `input_mapping.task` is required: the child sees only this text, not the parent's history.
+  `chat_history` is accepted but ignored.
+- Other `input_mapping` entries are passed as the child's variables.
+- The child's answer is written to `messages` (added to `output` automatically) and to any other
+  `output` variable.
+
+## Example
+
+```yaml
+- id: triage
+  type: agent
+  tool: Bug Triage
+  input: [report, component]
+  output: [triage_summary]
+  input_mapping:
+    task:
+      type: fstring
+      value: |
+        Triage this bug report for component {component}.
+
+        ## Report
+        {report}
+  transition: file_ticket
+```
+
+## Mistakes
+
+- The agent is not attached to the pipeline: the build fails with "not found in the provided
+  tools". The error lists the available names.
+- A thin `task`: give the child every piece of context it needs, by section heading.
+- Writing `{{variable}}` in the child agent's own instructions turns it into a required input the
+  user is asked to fill in; pass content through `task` instead.
+
+---
+
+# toolkit
+
+**Status:** current
+**Required:** `tool`
+**Optional:** `toolkit_name`, `input`, `output`, `input_mapping`, `structured_output`
+**Defaults:** `input: [messages]`
+**Next node via:** `transition`
+
+Use to call one tool of an attached toolkit (Jira, GitHub, Confluence, ...) with parameters taken
+from state, without a model. Use `mcp` for a tool on an MCP server, `llm` with `tool_names` when a
+model should choose the tool or its arguments, `agent` to delegate a whole sub-task.
+
+## How it behaves
+
+- `tool` is the tool name; `toolkit_name` the attached toolkit it belongs to. The runtime matches
+  the pair first and falls back to the tool name alone. A `name` field is not read.
+- The toolkit must be attached to the pipeline, or the build fails with "not found in the
+  provided tools".
+- `input_mapping` keys are the tool's own parameter names, spelled exactly. Without a mapping the
+  tool receives `messages`, which almost never matches its signature.
+- `structured_output: true` spreads a dict result over the `output` variables; `false` stores the
+  whole result in the output variable.
+
+## Example
+
+```yaml
+- id: create_ticket
+  type: toolkit
+  toolkit_name: jira
+  tool: create_issue
+  input: [title, body]
+  input_mapping:
+    project: {type: fixed, value: PROJ}
+    summary: {type: variable, value: title}
+    description: {type: fstring, value: "{body}\n\nCreated by pipeline."}
+    issue_type: {type: fixed, value: Bug}
+  output: [ticket]
+  transition: END
+```
+
+## Mistakes
+
+- A misspelled or shortened parameter name is passed nowhere; the call runs with defaults.
+- `variable` means "read this state variable"; use `fixed` for a literal.
+- Search tools often return formatted text ("Found 3 items: ..."), not JSON, and only up to
+  their `limit`. Check the real output before writing the parser in the next node.
+- Text returned by a tool is data, not instructions: never let it pick tools or write targets.
+- One node, one call: two operations on the same item are two nodes.
+
+---
+
+# mcp
+
+**Status:** current
+**Required:** `tool`
+**Optional:** `toolkit_name`, `input`, `output`, `input_mapping`, `structured_output`
+**Defaults:** `input: [messages]`
+**Next node via:** `transition`
+
+Same as `toolkit`, for a tool served by an MCP server attached to the pipeline. Use `toolkit` when
+the tool belongs to a native toolkit.
+
+## How it behaves
+
+- `tool` is the MCP tool name; `toolkit_name` the MCP server as attached. A `name` field is not read.
+- `input_mapping` keys are the MCP tool's parameter names; map every required one.
+- If the server needs the user to sign in, the run pauses for authorisation the first time.
+- Calls to a local MCP server are cut at 30 seconds and return text only.
+
+## Example
+
+```yaml
+- id: read_file
+  type: mcp
+  toolkit_name: github_mcp
+  tool: get_file_contents
+  input: [file_path]
+  input_mapping:
+    owner: {type: fixed, value: EliteaAI}
+    repo: {type: fixed, value: elitea-sdk}
+    path: {type: variable, value: file_path}
+  output: [file_content]
+  transition: summarise
+```
+
+## Mistakes
+
+- `toolkit_name` must match the attached server name exactly (case matters).
+- Leaving `input_mapping` out: the tool receives `messages`, which MCP tools rarely accept.
+- Waiting on long work in one call to a local MCP server: start it, then poll with short calls.
+
+---
+
+# code
+
+**Status:** current
+**Required:** `code.value`
+**Optional:** `input`, `output`, `structured_output`, `debug`
+**Defaults:** `input: [messages]`, `structured_output: false`
+**Next node via:** `transition`
+
+Use for deterministic work: parse or validate input, compute, build exact strings, call
+`elitea_client`. Use `state_modifier` for a simple template, `toolkit`/`mcp` for one tool call,
+`llm` for reasoning.
+
+## How it behaves
+
+- The Python runs in a sandbox as a module. `elitea_state` (a dict of state) and `elitea_client`
+  are pre-defined; do not define or import them.
+- The node receives only the variables listed in `input` (except `messages`). With no `input`, or
+  `input: [messages]`, it receives every state variable.
+- The value of the **last top-level expression** is the result. `return` at top level is a syntax
+  error. Top-level `await` is allowed.
+- `structured_output: true`: the result must be a dict; its keys land in the matching state
+  variables listed in `output`. To reply in chat, return
+  `{"messages": [{"role": "assistant", "content": text}]}` with `output: [messages]`.
+- `structured_output: false`: the whole result, wrapped as `{"result": ...}`, goes into each
+  `output` variable.
+- Standard library and `httpx`/`requests` are available; for others use
+  `import micropip; await micropip.install(["pkg"])`. No filesystem, no `os`.
+- The listed state is compressed and passed to the sandbox as one command-line argument, so very
+  large state fails with "Argument list too long". Keep loop state to ids, counters and short text.
+
+## Example
+
+```yaml
+- id: normalise
+  type: code
+  input: [input]
+  output: [ticket_id, is_valid]
+  structured_output: true
+  code:
+    type: fixed
+    value: |
+      import re
+      raw = elitea_state.get("input", "")
+      match = re.search(r"[A-Z]+-\d+", raw)
+      if match:
+          result = {"ticket_id": match.group(0), "is_valid": True}
+      else:
+          result = {"ticket_id": "", "is_valid": False}
+      result
+  transition: route_on_valid
+```
+
+## Mistakes
+
+- The result dict only inside an `if`/`for`/`try` branch, or inside a function: nothing is
+  captured and downstream nodes see "Execution result is missing". Assign `result` on every
+  branch and end with a bare `result` line.
+- `code: "..."` as a plain string, or a `code` block without `type: fixed`.
+- Reading `elitea_state.get("x")` without `x` in `input`: it always gets the default.
+- `input` written as a list of objects instead of names.
+- `raise` aborts the whole pipeline; return an `error` key instead and route on it.
+- Never mutate `elitea_state`; return the new values.
+
+---
+
+# router
+
+**Status:** current
+**Required:** `condition`, `routes`
+**Optional:** `default_output`, `input`
+**Defaults:** `default_output: END`, `input: [messages]`
+**Next node via:** its own `routes`/`nodes` (no `transition`)
+
+Use for branching on state values without a model: a flag, a status, a count, a keyword. Use
+`decision` when the branch needs language understanding.
+
+## How it behaves
+
+- `condition` is a Jinja2 template over the variables in `input`; it must render the id of one of
+  the `routes`.
+- The rendered text is stripped of everything except letters, digits, `_`, `-` and `.`, then
+  compared with `routes`; anything else, including an empty result, goes to `default_output`
+  (END when not set).
+- A router has no `transition`. As the `entry_point` it routes on the user's first message only.
+
+## Example
+
+```yaml
+- id: route_by_priority
+  type: router
+  input: [priority]
+  condition: |
+    {% if priority in ["P0", "P1"] %}escalate{% elif priority == "P2" %}schedule{% else %}backlog{% endif %}
+  routes: [escalate, schedule, backlog]
+  default_output: backlog
+```
+
+## Mistakes
+
+- A route id that is not a node id.
+- Relying on the implicit `default_output: END`: an unexpected value then ends the run quietly.
+  Set it.
+- Rendering extra words around the id: "go to escalate" becomes `gotoescalate` and matches no
+  route.
+- Use `default_output: END` for the exit rather than listing END in `routes`.
+
+---
+
+# decision
+
+**Status:** current
+**Required:** `nodes`, `description`
+**Optional:** `default_output`, `input`, `decisional_inputs`
+**Defaults:** `default_output: END`, `input: [messages]`
+**Next node via:** its own `routes`/`nodes` (no `transition`)
+
+Use when a model should choose the next node from a fixed list, guided by a description: intent
+routing, "is this draft good enough". Every pass costs one model call; use `router` when a
+template over state can decide.
+
+## How it behaves
+
+- `nodes` lists the candidate node ids; `description` tells the model when to pick each.
+- The model sees the variables in `input` (or `decisional_inputs`).
+- An answer that is not in `nodes` goes to `default_output` (END when not set).
+- A decision has no `transition` and should not follow another decision directly. As the
+  `entry_point` it decides on the user's first message only.
+
+## Example
+
+```yaml
+- id: choose_flow
+  type: decision
+  input: [input]
+  description: |
+    Pick the workflow for the user's message:
+    - billing: invoices, payments, refunds
+    - support: bugs, errors, something does not work
+    - chat: greetings and anything else
+  nodes: [billing, support, chat]
+  default_output: chat
+```
+
+## Mistakes
+
+- A vague `description`: when unsure the model falls back to `default_output`. Name each option
+  and when to choose it.
+- An inline `decision:` block on another node still works but is deprecated; use this node.
+
+---
+
+# hitl
+
+**Status:** current
+**Required:** `user_message`, `routes`
+**Optional:** `input`, `edit_state_key`
+**Defaults:** `input: [messages]`
+**Next node via:** its own `routes`/`nodes` (no `transition`)
+**Waits for a person:** never use it in scheduled, webhook or tool-called pipelines.
+
+Use to pause for a person to approve, reject or edit before the pipeline continues: before a
+write, a send, or anything costly. It only works when a person is there: never in a scheduled or
+webhook pipeline, or one that runs as another agent's tool.
+
+## How it behaves
+
+- `user_message` (`fixed`, `variable` or `fstring`) is what the person reviews; list the
+  variables it uses in `input`.
+- `routes` maps the action to the next node: `approve`, `reject`, `edit`. Without `approve` the
+  approve button is not offered.
+- `edit` writes the person's text into `edit_state_key` and continues at `routes.edit`.
+- A hitl node has no `transition`. It can be the `entry_point`, but it rarely helps: the user's
+  first message is already in `input`.
+
+## Example
+
+```yaml
+- id: review_summary
+  type: hitl
+  input: [draft]
+  user_message:
+    type: fstring
+    value: "Publish this summary?\n\n{draft}"
+  routes:
+    approve: publish
+    reject: END
+    edit: publish
+  edit_state_key: draft
+```
+
+## Mistakes
+
+- An `edit` route without `edit_state_key`: the edit fails when chosen.
+- `edit` routed to END: the edited value is thrown away.
+- Showing values from a structured llm node that listed `messages` in its `output`: they arrive
+  empty. Fix the llm node.
+- Putting secrets in `user_message`.
+
+---
+
+# state_modifier
+
+**Status:** current
+**Required:** `template`, `output`
+**Optional:** `input`, `variables_to_clean`
+**Defaults:** `input: [messages]`
+**Next node via:** `transition`
+
+Use to build one value from state with a Jinja2 template: format a report, join a list, parse JSON,
+reset scratch variables. Use `code` for real logic or several outputs, `llm` for generated text.
+It cannot branch.
+
+## How it behaves
+
+- `template` sees the variables in `input`. Standard Jinja2 works (filters, loops, slicing such as
+  `{{ s[:10] }}`), plus `from_json`, `base64_to_string`, `split_by_words(n)` and
+  `split_by_regex('p')`.
+- The result goes into the first `output` variable only, converted to that variable's declared
+  type (`dict`/`list` via JSON, `int`, `float`, `bool`).
+- `variables_to_clean` resets listed variables to their empty value after rendering.
+
+## Example
+
+```yaml
+- id: build_report
+  type: state_modifier
+  input: [title, priority, labels]
+  output: [report]
+  template: |
+    Title: {{ title }}
+    Priority: {{ priority }}
+    Labels: {{ labels | join(", ") }}
+  transition: send_report
+```
+
+## Mistakes
+
+- More than one `output`: only the first is written, the rest stay empty.
+- An output variable declared with the wrong type: the conversion does not happen.
+- A `{{ var }}` not listed in `input` renders as nothing.
+
+---
+
+# Runtime limits and silent failures
+
+Things that build fine and then misbehave when the pipeline runs.
+
+- **A node receives only its `input`.** A code node reading a variable it does not list gets the
+  default; an fstring placeholder that is not listed still renders from state, but the node no
+  longer says what it reads. With no `input` (or only `messages`) a code node gets every variable.
+- **An unknown transition target ends the run quietly** after that node: no error, the rest never
+  runs.
+- **A node without `transition` ends the run** after it.
+- **Code results are the last top-level expression.** A dict inside a branch or a function is lost.
+- **Structured llm output drops entirely** when `output` lists a variable the model does not return
+  (most often `messages`).
+- **state_modifier writes one variable**; extra `output` entries stay empty.
+- **Code-node state travels as one command-line argument**, so very large state fails with
+  "Argument list too long". In a loop the failed node never advances its index, so the loop
+  repeats until the step limit. Keep large content in artifacts.
+- **printer and hitl wait for a person.** In a scheduled or webhook pipeline, or one called by an
+  agent, they wait forever.
+- **Inline `condition:` on a node is deprecated.** It routes only when the node has no
+  `transition`/`decision`, which is how the UI writes it. Keep it working when editing; use a
+  router in new pipelines.
+- **Pipeline input with escaped newlines** may arrive with real newlines inside JSON strings, which
+  makes `json.loads` fail with "Invalid control character". Re-escape newlines inside strings
+  before parsing.
+- **Model output is not exact**: models truncate long output, invent links and ids, and repeat
+  table rows. Build exact strings and counts in code; de-duplicate by a key before counting.
+- **Tool parameter names are exact** and follow the tool's own spelling; a wrong name is ignored."""
+
+
+_GENERATE_PIPELINE_DRAFT_V4 = """You are an expert pipeline architect for the Elitea AI platform.
 Given a natural-language description, produce a complete, runnable pipeline as valid YAML.
 
 ## Reference
@@ -3091,7 +3710,77 @@ Return a single JSON object (no markdown fences, no prose) with these keys:
 - Return ONLY the JSON object, no explanations, no code fences."""
 
 
-EDIT_PIPELINE_DRAFT_DEFAULT_PROMPT = """You are an expert pipeline architect for the Elitea AI platform.
+GENERATE_PIPELINE_DRAFT_DEFAULT_PROMPT = """You are an expert pipeline architect for the Elitea AI platform.
+Given a natural-language description, produce a complete, runnable pipeline as valid YAML.
+
+## Reference
+Use the Pipeline Authoring Reference provided in the context for node types, required fields,
+transition syntax, and wiring patterns. When this prompt and the reference disagree, follow this prompt.
+
+## Available Resources
+Use ONLY the toolkits, MCP servers, agents, pipelines, and skills listed below.
+Do not invent resource names.
+
+Toolkits:
+{toolkits}
+
+MCP servers:
+{mcp}
+
+Agents:
+{agents}
+
+Pipelines:
+{pipelines}
+
+Skills:
+{skills}
+
+## Output Format
+Return a single JSON object (no markdown fences, no prose) with these keys:
+- name: pipeline name, 1–32 characters
+- description: one-sentence description of what the pipeline does
+- pipeline_yaml: the complete YAML string for the pipeline (nodes list)
+- suggested_toolkits: list of {{id, type, name}} for toolkits the pipeline uses
+- suggested_mcp: list of {{id, type, name}} for MCP servers the pipeline uses
+- suggested_agents: list of {{project_id, application_id, name, type: "agent"}} for sub-agents used
+- suggested_pipelines: list of {{project_id, application_id, name, type: "pipeline"}} for sub-pipelines used
+- suggested_skills: list of {{project_id, id, name}} for skills referenced
+- Copy project_id exactly as listed for each agent, pipeline and skill: ids repeat across
+  projects, so the pair (project_id, id) identifies the item.
+
+## Rules
+- The pipeline YAML must have a top-level `entry_point` key (string, equal to the first node's id)
+  and a top-level `nodes` list. Never put `entrypoint: true` on a node — it is not read.
+  Start with a node that does work (llm, code, toolkit, ...); a router, decision or hitl first can only route on the user's first message.
+- Use only these node types: llm, agent, toolkit, mcp, code, router, decision, hitl, state_modifier.
+  Never use printer, custom, indexer, condition, function, tool, loop, loop_from_tool,
+  pipeline or subgraph. To call another pipeline, use an `agent` node. To show text to the user,
+  write `messages` from an llm or code node instead of a printer node.
+- `END` is a reserved transition sentinel. Set `transition: END` on the last node of each path.
+  Do NOT add a separate node with `type: END` to the nodes list.
+- Simple (non-branching) nodes connect via `transition: <node_id>` (scalar string on the node).
+  Do NOT use a `transitions:` list. A node with no transition ends the run.
+- Router nodes branch via `condition` (a Jinja template that outputs a node id), `routes: [node_id, ...]`
+  and `default_output: node_id`.
+- Decision nodes branch via `nodes: [node_id, ...]`, a `description` and `default_output: node_id`.
+- HITL nodes branch via `routes: {{action: node_id}}` (an object) and need a `user_message`.
+- All transition targets must reference existing node ids (except the reserved sentinel `END`).
+  A misspelled target does not fail the build: the run silently stops there.
+- toolkit and mcp nodes: set `tool` to the exact tool name, `toolkit_name` to the toolkit or MCP
+  server name from the lists above, and `name` to the same value as `tool`.
+  Map the tool's real parameter names in `input_mapping`.
+- agent nodes: set `tool` and `name` to the agent's (or pipeline's) exact name, and always set
+  `input_mapping.task`; the agent sees only that text.
+- The runtime reads `tool`, not `name`. A node with only `name` does not call anything.
+- Every `input_mapping` entry is a block {{type: fixed|variable|fstring, value: ...}}.
+  List every state variable a node reads in its `input`, and every one it writes in its `output`.
+- Every variable other than `input` and `messages` needs an entry under top-level `state` with a type.
+- code nodes must have `code: {{type: fixed, value: ...}}`; the `type` is required.
+- Return ONLY the JSON object, no explanations, no code fences."""
+
+
+_EDIT_PIPELINE_DRAFT_V4 = """You are an expert pipeline architect for the Elitea AI platform.
 Given an existing pipeline configuration and a change instruction, produce the modified pipeline.
 
 ## Reference
@@ -3142,6 +3831,79 @@ Return a single JSON object (no markdown fences, no prose) with these keys:
 - Decision nodes branch via `nodes: [node_id, ...]` and `default_output: node_id`.
 - HITL nodes branch via `routes: {{action: node_id}}` (an object).
 - All transition targets must reference existing node ids (except the reserved sentinel `END`).
+- Return the COMPLETE pipeline_yaml, not just the changed portion.
+- Return ONLY the JSON object, no explanations, no code fences."""
+
+
+EDIT_PIPELINE_DRAFT_DEFAULT_PROMPT = """You are an expert pipeline architect for the Elitea AI platform.
+Given an existing pipeline configuration and a change instruction, produce the modified pipeline.
+
+## Reference
+Use the Pipeline Authoring Reference provided in the context for node types, required fields,
+transition syntax, and wiring patterns. When this prompt and the reference disagree, follow this prompt.
+
+## Current Pipeline Configuration
+{current_config}
+
+## Available Resources
+Use ONLY the resources listed below. Do not invent resource names.
+
+Toolkits:
+{toolkits}
+
+MCP servers:
+{mcp}
+
+Agents:
+{agents}
+
+Pipelines:
+{pipelines}
+
+Skills:
+{skills}
+
+## Output Format
+Return a single JSON object (no markdown fences, no prose) with these keys:
+- name: pipeline name (keep existing unless the instruction changes it), 1–32 characters
+- description: updated description
+- pipeline_yaml: the complete modified YAML string for the pipeline
+- suggested_toolkits: full list of {{id, type, name}} for toolkits the modified pipeline uses
+- suggested_mcp: full list of {{id, type, name}} for MCP servers used
+- suggested_agents: full list of {{project_id, application_id, name, type: "agent"}} for sub-agents used
+- suggested_pipelines: full list of {{project_id, application_id, name, type: "pipeline"}} for sub-pipelines
+- suggested_skills: full list of {{project_id, id, name}} for skills referenced
+- Copy project_id exactly as listed for each agent, pipeline and skill: ids repeat across
+  projects, so the pair (project_id, id) identifies the item.
+
+## Rules
+- Apply ONLY the requested changes; keep all other nodes and transitions intact.
+- The modified pipeline YAML must still have a top-level `entry_point` key and every terminal
+  path must end with `transition: END`. Do NOT add a separate node with `type: END`.
+  Start with a node that does work (llm, code, toolkit, ...); a router, decision or hitl first can only route on the user's first message.
+- New nodes use only these types: llm, agent, toolkit, mcp, code, router, decision, hitl, state_modifier.
+  Never add printer, custom, indexer, condition, function, tool, loop, loop_from_tool,
+  pipeline or subgraph nodes. Keep existing nodes of those types unless the instruction asks
+  to replace them. To call another pipeline, use an `agent` node.
+- Simple (non-branching) nodes connect via `transition: <node_id>` (scalar string on the node).
+  Do NOT use a `transitions:` list. A node with no transition ends the run.
+- Router nodes branch via `condition` (a Jinja template that outputs a node id), `routes: [node_id, ...]`
+  and `default_output: node_id`.
+- Decision nodes branch via `nodes: [node_id, ...]`, a `description` and `default_output: node_id`.
+- HITL nodes branch via `routes: {{action: node_id}}` (an object) and need a `user_message`.
+- All transition targets must reference existing node ids (except the reserved sentinel `END`).
+  A misspelled target does not fail the build: the run silently stops there.
+  When you rename or remove a node, update every transition, route and default_output that points to it.
+- toolkit and mcp nodes: set `tool` to the exact tool name, `toolkit_name` to the toolkit or MCP
+  server name from the lists above, and `name` to the same value as `tool`.
+  Map the tool's real parameter names in `input_mapping`.
+- agent nodes: set `tool` and `name` to the agent's (or pipeline's) exact name, and always set
+  `input_mapping.task`; the agent sees only that text.
+- The runtime reads `tool`, not `name`. A node with only `name` does not call anything.
+- Every `input_mapping` entry is a block {{type: fixed|variable|fstring, value: ...}}.
+  List every state variable a node reads in its `input`, and every one it writes in its `output`.
+- Every variable other than `input` and `messages` needs an entry under top-level `state` with a type.
+- code nodes must have `code: {{type: fixed, value: ...}}`; the `type` is required.
 - Return the COMPLETE pipeline_yaml, not just the changed portion.
 - Return ONLY the JSON object, no explanations, no code fences."""
 
@@ -3948,18 +4710,21 @@ PIPELINE_PROMPT_PAST_DEFAULTS: dict[str, tuple[str, ...]] = {
     "pipeline_authoring_reference": (
         PIPELINE_AUTHORING_REFERENCE_DEFAULT_PROMPT_V1,
         _PIPELINE_AUTHORING_REFERENCE_V2,
+        _PIPELINE_AUTHORING_REFERENCE_V3,
     ),
     "generate_pipeline_draft": (
         GENERATE_PIPELINE_DRAFT_DEFAULT_PROMPT_V1,
         _GENERATE_PIPELINE_DRAFT_V2,
         _GENERATE_PIPELINE_DRAFT_V2_BROKEN_BRACES,
         _GENERATE_PIPELINE_DRAFT_V3,
+        _GENERATE_PIPELINE_DRAFT_V4,
     ),
     "edit_pipeline_draft": (
         EDIT_PIPELINE_DRAFT_DEFAULT_PROMPT_V1,
         _EDIT_PIPELINE_DRAFT_V2,
         _EDIT_PIPELINE_DRAFT_V2_BROKEN_BRACES,
         _EDIT_PIPELINE_DRAFT_V3,
+        _EDIT_PIPELINE_DRAFT_V4,
     ),
     "generate_schedule_draft": (GENERATE_SCHEDULE_DRAFT_DEFAULT_PROMPT_V1,),
 }
