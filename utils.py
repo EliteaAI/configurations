@@ -15,7 +15,7 @@ from .models.pd.configuration import (
 from .models.pd.registry import CONFIG_TYPE_REGISTRY, owned_entry
 from .exceptions import ConfigurationError, handle_validation_error
 from .folder_access import folder_exclusion_clause
-from .oauth_apps import OAUTH_APP_TOOLKIT_TYPES, apply_oauth_app, record_login_client, reject_shared, resolve_on_use, strip_app_client_fields, decorate_credentials
+from .oauth_apps import OAUTH_APP_TOOLKIT_TYPES, apply_oauth_app, record_login_client, reject_shared, resolve_on_use, strip_app_client_fields, decorate_credentials, stored_login_oauth
 from .models.pd.registry import ADMIN_MANAGED_TYPES
 
 # Credentials whose login only Main reads and writes (refresh token never expanded into toolkits)
@@ -315,11 +315,13 @@ def drop_unbound_login(previous_data: dict | None, new_data: dict | None, unsecr
 
 
 def update_configuration(project_id: int, config_id: int, update_payload: dict,
-                         expected_generation: int | None = None, owner: str | None = None) -> dict:
+                         expected_generation: int | None = None, owner: str | None = None,
+                         keep_generation: bool = False) -> dict:
     """
     Update an existing configuration entity in the database.
     Properly handles secret fields by storing them in vault.
-    Every change to `data` increments `generation`; when `expected_generation` is given and differs
+    Every change to `data` increments `generation`, unless `keep_generation` (a token rotation: the login is
+    not what an approval covers); when `expected_generation` is given and differs
     from the stored one, nothing is changed and ConfigurationError("generation", ...) is raised.
     Returns the updated configuration as a dict.
     """
@@ -401,7 +403,7 @@ def update_configuration(project_id: int, config_id: int, update_payload: dict,
                     log.error(f"Error storing secrets during update: {str(e)}")
                     raise ConfigurationError("data", f"Failed to store secret fields: {str(e)}")
         
-        if 'data' in update_payload:
+        if 'data' in update_payload and not keep_generation:
             config.generation = (config.generation or 1) + 1
 
         # Apply all updates to the configuration
@@ -652,8 +654,11 @@ def save_stored_login(project_id: int, configuration_uuid: str, expected_type: s
                         and isinstance(v, str) and v.startswith('{{secret.')}
     data.update({k: v for k, v in fields.items() if k in SAVABLE_LOGIN_FIELDS})
     data = {k: v for k, v in data.items() if v is not None}
+    # A rotation keeps the generation: the refresh token is login state, so an approved reference stays valid
+    rotation = expected_refresh_token is not None and fields.get("refresh_token") is not None
     try:
-        update_configuration(project_id, config_id, {"data": data}, expected_generation=generation)
+        update_configuration(project_id, config_id, {"data": data}, expected_generation=generation,
+                             keep_generation=rotation)
     except ConfigurationError as e:
         if e.field == "generation":
             return False
@@ -736,6 +741,9 @@ def get_stored_login(project_id: int, user_id, configuration_uuid: str, expected
             return None
         login = {key: data.get(key) for key in STORED_LOGIN_FIELDS}
         login.update(configuration_uuid=str(config.uuid), type=config.type, project_id=config.project_id)
+        oauth = stored_login_oauth(data, config.project_id)
+        if oauth:
+            login['oauth'] = oauth
         return login
     return None
 

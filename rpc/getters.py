@@ -98,6 +98,12 @@ class RPC:
         """Unsealed stored login of a credential the run can expand; never trusts the predict payload."""
         return get_stored_login(project_id, user_id, configuration_uuid, expected_type)
 
+    @web.rpc('configurations_oauth_login_types', 'oauth_login_types')
+    def configurations_oauth_login_types(self) -> list[str]:
+        """Credential types whose stored login Main refreshes through a registered OAuth provider."""
+        from ..oauth_apps import oauth_login_types
+        return oauth_login_types()
+
     @web.rpc('configurations_save_stored_login', 'save_stored_login')
     def configurations_save_stored_login(self, project_id: int, configuration_uuid: str, expected_type: str,
                                          fields: dict, expected_refresh_token: str | None = None) -> bool:

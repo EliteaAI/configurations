@@ -212,6 +212,36 @@ def resolve_app_client(app_id, project_id: int | None, credential_type: str | No
     }
 
 
+def stored_login_oauth(data: dict | None, project_id: int | None = None) -> dict | None:
+    """Provider facts Main needs to refresh a stored login of a credential that points at an OAuth app, else None.
+
+    The token endpoint is re-checked against the write-time rules, so the secret never goes to an unpinned host.
+    """
+    if not app_reference(data):
+        return None
+    config = _load_app(app_reference(data))
+    if config is None:
+        return None
+    app = config.data or {}
+    provider = provider_of(app)
+    try:
+        endpoint = pinned_token_endpoint(app)
+    except ValueError as e:
+        log.warning('stored_login_oauth: app %s refused: %s', app_reference(data), e)
+        return None
+    return {
+        'provider': app.get('provider') or MICROSOFT_ENTRA,
+        'token_endpoint': endpoint,
+        'rotates_refresh_token': provider.rotates_refresh_token,
+        'expired_errors': list(provider.expired_errors),
+    }
+
+
+def oauth_login_types() -> list[str]:
+    """Credential types a registered provider serves; Main resolves their stored logins generically."""
+    return sorted(CREDENTIAL_PROVIDERS)
+
+
 def _credential_schema(credential_type: str | None) -> dict:
     """The credential type's JSON schema as registered by the SDK; empty when the type is not registered."""
     try:

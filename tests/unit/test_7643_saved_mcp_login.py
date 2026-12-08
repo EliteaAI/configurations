@@ -22,10 +22,13 @@ def env(utils, monkeypatch):
                         lambda project_id, uuid_, type_: (lambda r: (r[0], r[1], dict(r[2])) if r else None)(
                             state.rows.get(uuid_)) if type_ == 'mcp_login' else None)
 
-    def update(project_id, config_id, payload, expected_generation=None):
+    state.kept = []
+
+    def update(project_id, config_id, payload, expected_generation=None, keep_generation=False):
         if state.conflict:
             raise sys.modules[f'{PACKAGE}.exceptions'].ConfigurationError('generation', 'modified')
         state.updates.append((project_id, config_id, payload, expected_generation))
+        state.kept.append(keep_generation)
     monkeypatch.setattr(utils, 'update_configuration', update)
     monkeypatch.setattr(utils, 'purge_secrets', lambda project_id, secrets_to_delete: state.purged.append(
         set(secrets_to_delete)))
@@ -141,3 +144,29 @@ def test_7643_expansion_never_carries_the_saved_login_secrets(env, monkeypatch):
 
     assert 'refresh_token' not in payload and 'client_secret' not in payload
     assert payload['saved_login'] is True and payload['url'] == 'https://mcp'
+
+
+# --- #7915: a token rotation is login state, not a change an approval covers ---------------------------------------
+
+def test_7915_a_rotation_keeps_the_generation(env):
+    assert env.utils.save_stored_login(3, 'uuid-m', 'mcp_login', {'refresh_token': 'rt-new'},
+                                       expected_refresh_token='rt-old') is True
+    assert env.kept == [True]
+
+
+def test_7915_a_login_save_still_bumps_the_generation(env):
+    # a person's sign-in (no expected token) is a new login: it changes what the credential is, so it counts
+    assert env.utils.save_stored_login(3, 'uuid-m', 'mcp_login', {'refresh_token': 'rt-new'}) is True
+    assert env.kept == [False]
+
+
+def test_7915_clearing_a_login_still_bumps_the_generation(env):
+    assert env.utils.clear_stored_login(3, 'uuid-m', 'mcp_login') is True
+    assert env.kept == [False]
+
+
+def test_7915_a_dead_token_clear_pinned_to_itself_is_not_a_rotation(env):
+    # the expired-login clear pins the old token but writes None: that removes the login, so it counts
+    assert env.utils.save_stored_login(3, 'uuid-m', 'mcp_login', {'refresh_token': None},
+                                       expected_refresh_token='rt-old') is True
+    assert env.kept == [False]

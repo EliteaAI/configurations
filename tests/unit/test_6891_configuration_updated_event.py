@@ -125,3 +125,33 @@ def test_routing_status_update_still_fires_updated(utils):
     events = _stored('auto_routing', 'auto_routing', {'enabled': True})
     utils.update_configuration(2, 4, {'status_ok': True})
     assert len(_fired(events, 'configuration_updated')) == 1
+
+
+# --- #7915: the generation moves with an edit, but not with a token rotation ---------------------------------------
+
+def _stored_at(generation, data):
+    events = _stored('open_ai', 'ai_credentials', data)
+    session = sys.modules[f'{PACKAGE}.local_tools'].db.get_session.return_value.__enter__.return_value
+    config = session.query.return_value.filter_by.return_value.first.return_value
+    config.generation = generation
+    return config, events
+
+
+def test_7915_a_data_edit_bumps_the_generation(utils):
+    config, _ = _stored_at(3, {'api_key': '{{secret.old}}'})
+    utils.update_configuration(2, 4, {'data': {'api_key': '{{secret.new}}'}})
+    assert config.generation == 4
+
+
+def test_7915_a_rotation_keeps_the_generation_and_still_saves_the_data(utils):
+    config, events = _stored_at(3, {'api_key': '{{secret.old}}'})
+    utils.update_configuration(2, 4, {'data': {'api_key': '{{secret.new}}'}}, keep_generation=True)
+    assert config.generation == 3
+    assert config.data == {'api_key': '{{secret.new}}'}
+    assert len(_fired(events, 'configuration_updated')) == 1
+
+
+def test_7915_the_concurrent_edit_guard_still_applies_to_a_rotation(utils):
+    _stored_at(3, {'api_key': '{{secret.old}}'})
+    with pytest.raises(sys.modules[f'{PACKAGE}.exceptions'].ConfigurationError):
+        utils.update_configuration(2, 4, {'data': {'api_key': 'x'}}, expected_generation=2, keep_generation=True)

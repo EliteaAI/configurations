@@ -290,7 +290,7 @@ def utils(registry):
     _module(f"{package}.oauth_apps", OAUTH_APP_TOOLKIT_TYPES=(), apply_oauth_app=lambda *_: None,
             record_login_client=lambda *_: None, reject_shared=lambda *_: None,
             resolve_on_use=lambda *_: None, strip_app_client_fields=lambda *_, **__: None,
-            decorate_credentials=lambda *_: None)
+            decorate_credentials=lambda *_: None, stored_login_oauth=lambda *_: None)
     _exec(f"{package}.exceptions", ROOT / "exceptions.py")
     return _exec(f"{package}.utils", ROOT / "utils.py")
 
