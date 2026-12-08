@@ -22,7 +22,7 @@ from .models.configuration import Configuration
 from .models.pd.oauth_app import (
     CREDENTIAL_PROVIDERS, MICROSOFT_ENTRA, OAUTH_APP_TOOLKIT_TYPES, OAUTH_APP_TYPE,
     OAUTH_PROVIDERS, PAT_CAPABLE_TYPES, OAuthApp, authorize_endpoint, default_credential_types,
-    normalize_instance_url, provider_of, serves, token_endpoint, token_host,
+    normalize_instance_url, pinned_token_endpoint, provider_of, serves, token_endpoint,
 )
 from urllib.parse import urlparse
 
@@ -186,13 +186,16 @@ def resolve_app_client(app_id, project_id: int | None, credential_type: str | No
     if credential_type not in CREDENTIAL_PROVIDERS:
         raise OAuthAppUnavailable(f"Unsupported credential type: {credential_type}")
     config = _load_app(app_id)
-    resolved = resolve_oauth_app(app_id, project_id, toolkit_type=credential_type, unsecret=True, config=config)
-    data = config.data or {}
+    data = (config.data or {}) if config else {}
     provider = provider_of(data)
-    endpoint = token_endpoint(data)
-    # Built from the stored app only; a mismatch means a corrupt record, so the secret stays here
-    if not token_host(data) or (urlparse(endpoint).hostname or '').lower() != token_host(data):
-        raise OAuthAppUnavailable(f'The {provider.label} app has no valid token host')
+    endpoint = None
+    if config is not None:
+        # Before the secret is read: the stored app must still pass the rules it was saved under
+        try:
+            endpoint = pinned_token_endpoint(data)
+        except ValueError as e:
+            raise OAuthAppUnavailable(f'The {provider.label} app cannot be used: {e}') from e
+    resolved = resolve_oauth_app(app_id, project_id, toolkit_type=credential_type, unsecret=True, config=config)
     return {
         'provider': data.get('provider') or MICROSOFT_ENTRA,
         'client_id': resolved['client_id'],

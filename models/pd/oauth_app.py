@@ -223,12 +223,19 @@ def normalize_instance_url(value) -> str:
     return f'{parsed.scheme}://{netloc}{parsed.path.rstrip("/")}'
 
 
-def token_host(data: dict) -> str | None:
-    """The only host the app's client secret may be posted to."""
+def pinned_token_endpoint(data: dict) -> str:
+    """The token endpoint of a stored app, re-checked against the write-time rules; ValueError if it fails.
+
+    Guards a record edited outside the API, and http apps left over after the admin flag is turned off.
+    """
     provider = provider_of(data)
     if provider.self_hosted:
-        return (urlparse(data.get('instance_url') or '').hostname or '').lower() or None
-    return (urlparse(token_endpoint(data)).hostname or '').lower() or None
+        if normalize_instance_url(data.get('instance_url')) != (data.get('instance_url') or '').rstrip('/'):
+            raise ValueError('instance URL is not in its normal form')
+    endpoint = token_endpoint(data)
+    if not provider.self_hosted and not is_provider_authority(provider, endpoint):
+        raise ValueError(f'token endpoint is not on a {provider.label} host')
+    return endpoint
 
 
 def _endpoint(data: dict, path: str) -> str:

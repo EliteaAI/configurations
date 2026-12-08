@@ -5,7 +5,7 @@
     "oauth_apps_allow_http_instance_url": {
       "type": "boolean",
       "title": "OAuth apps: allow http instance URLs",
-      "description": "Lets admins create Data Center OAuth apps on an http:// instance URL. The client secret is then sent unencrypted; use only for test instances.",
+      "description": "Lets Data Center OAuth apps use an http:// instance URL (test instances only: the client secret is sent unencrypted). Checked at sign-in too: turning it off stops existing http apps.",
       "path": "oauth_apps.allow_http_instance_url",
       "section": "auth",
       "default": false,

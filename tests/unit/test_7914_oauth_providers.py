@@ -72,12 +72,12 @@ def test_instance_url_is_fixed_after_creation(modules):
     assert same['instance_url'] == 'https://jira.corp.test'
 
 
-# AC2: the secret is sent only to the app's own token host, whatever the caller forges
+# AC2: the token endpoint comes from the stored app only; fields a caller sends are ignored
 @pytest.mark.parametrize('forged', [
     {'oauth_discovery_endpoint': 'https://evil.test'}, {'token_endpoint': 'https://evil.test/token'},
     {'instance_url': 'https://evil.test'},
 ])
-def test_secret_goes_only_to_the_app_token_host(modules, monkeypatch, forged):
+def test_caller_fields_never_change_the_token_host(modules, monkeypatch, forged):
     _set_apps(modules, monkeypatch, DC_APP)
     monkeypatch.setattr(modules.apps, '_load_app', lambda app_id, fresh=False: modules.apps._public_apps()[0])
     # The credential payload is the caller's; resolution reads the stored app only
@@ -89,11 +89,34 @@ def test_secret_goes_only_to_the_app_token_host(modules, monkeypatch, forged):
     assert client['client_secret'] == 'plain-secret'
 
 
-def test_corrupt_record_never_releases_the_secret(modules, monkeypatch):
-    _set_apps(modules, monkeypatch, {**DC_APP, 'instance_url': ''})
+@pytest.mark.parametrize('app,text', [
+    ({**DC_APP, 'instance_url': 'http://jira.corp.test'}, 'must start with https'),
+    ({**DC_APP, 'instance_url': 'https://evil.test@jira.corp.test'}, 'plain host'),
+    ({**DC_APP, 'instance_url': 'https://jira.corp.test/?x=1'}, 'query or fragment'),
+    ({**DC_APP, 'instance_url': 'https://Jira.corp.test/'}, 'normal form'),
+    ({**CLOUD_APP, 'provider': 'microsoft_entra', 'oauth_discovery_endpoint': 'https://evil.test',
+      'credential_types': ['teams']}, 'not on a Microsoft Entra ID host'),
+])
+def test_stored_record_is_rechecked_before_the_secret_is_read(modules, monkeypatch, app, text):
+    _set_apps(modules, monkeypatch, app)
     monkeypatch.setattr(modules.apps, '_load_app', lambda app_id, fresh=False: modules.apps._public_apps()[0])
-    with pytest.raises((modules.apps.OAuthAppUnavailable, ValueError)):
-        modules.apps.resolve_app_client('uuid-Corp Jira', 5, 'jira')
+    monkeypatch.setattr(modules.apps.VaultClient, 'unsecret',
+                        lambda self, value: pytest.fail('the secret must not be read'))
+    with pytest.raises(modules.apps.OAuthAppUnavailable, match=text):
+        modules.apps.resolve_app_client(f"uuid-{app['label']}", 5, 'teams' if app['provider'] == 'microsoft_entra' else 'jira')
+
+
+def test_http_app_stops_resolving_when_the_flag_is_off(modules, monkeypatch):
+    oauth_app = sys.modules['configurations_oauth_app_test.models.pd.oauth_app']
+    monkeypatch.setitem(oauth_app._HTTP_INSTANCE_URLS, 'allowed', True)
+    data = modules.apps.validated_app_data(_values(provider='atlassian_dc', instance_url='http://127.0.0.1:8090'))
+    _set_apps(modules, monkeypatch, {**data, 'label': 'Local', 'client_secret': '{{secret.app}}', 'allowed_project_ids': [1]})
+    monkeypatch.setattr(modules.apps, '_load_app', lambda app_id, fresh=False: modules.apps._public_apps()[0])
+    assert modules.apps.resolve_app_client('uuid-Local', 5, 'jira')['token_endpoint'] == \
+        'http://127.0.0.1:8090/rest/oauth2/latest/token'
+    monkeypatch.setitem(oauth_app._HTTP_INSTANCE_URLS, 'allowed', False)
+    with pytest.raises(modules.apps.OAuthAppUnavailable):
+        modules.apps.resolve_app_client('uuid-Local', 5, 'jira')
 
 
 @pytest.mark.parametrize('app', [DC_APP, CLOUD_APP])
