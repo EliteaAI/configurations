@@ -26,6 +26,7 @@ class Module(module.ModuleModel):
             log.error(f'configuration.generation guard failed: {e}')
 
     def ready(self):
+        self.reconfig()
         log.info('Ensuring default service prompts are present')
         try:
             ensure_default_service_prompts()
@@ -43,6 +44,10 @@ class Module(module.ModuleModel):
 
         self._register_openapi()
         self._register_admin_tasks()
+
+    def reconfig(self):
+        from .models.pd.oauth_app import allow_http_instance_urls
+        allow_http_instance_urls(((self.descriptor.config or {}).get('oauth_apps') or {}).get('allow_http_instance_url'))
 
     def _register_openapi(self):
         """Register API endpoints with OpenAPI registry."""

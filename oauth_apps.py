@@ -1,8 +1,8 @@
 """Admin-managed OAuth apps (#7149).
 
 Apps are ``oauth_app`` configurations in the public project, never ``shared``, so the
-generic configuration APIs never list them. Each app has a ``provider`` (only Microsoft
-Entra ID today) and serves the credential types of that provider. A credential in Default
+generic configuration APIs never list them. Each app has a ``provider`` and serves the
+credential types of that provider. A credential in Default
 mode stores only ``oauth_app_id`` (the app's configuration uuid): the client ID, secret,
 authority, scopes and token refresh are filled in server-side on every expansion, so an
 admin change reaches every credential without a migration.
@@ -20,13 +20,16 @@ from .exceptions import ConfigurationError, handle_validation_error
 from .local_tools import db, event_manager, log, purge_secrets, VaultClient
 from .models.configuration import Configuration
 from .models.pd.oauth_app import (
-    CREDENTIAL_PROVIDERS, MICROSOFT_ENTRA, OAUTH_APP_TOOLKIT_TYPES, OAUTH_APP_TYPE, OAUTH_PROVIDERS, OAuthApp,
-    default_credential_types, provider_of, serves, token_endpoint,
+    ATLASSIAN_CLOUD, ATLASSIAN_DC, CREDENTIAL_PROVIDERS, MICROSOFT_ENTRA, OAUTH_APP_TOOLKIT_TYPES, OAUTH_APP_TYPE,
+    OAUTH_PROVIDERS, PAT_CAPABLE_TYPES, OAuthApp, authorize_endpoint, default_credential_types,
+    normalize_instance_url, provider_of, serves, token_endpoint, token_host,
 )
+from urllib.parse import urlparse
 
 APP_REFERENCE_FIELD = 'oauth_app_id'
 # Fields an app supplies; a Default-mode credential never stores its own copy
-APP_CLIENT_FIELDS = ('client_id', 'client_secret', 'oauth_discovery_endpoint', 'scopes', 'auto_refresh_token')
+APP_CLIENT_FIELDS = ('client_id', 'client_secret', 'oauth_discovery_endpoint', 'instance_url', 'scopes',
+                     'auto_refresh_token')
 SEED_TITLE = 'oauth_app_elitea_default'
 # A stored login (refresh token) belongs to the OAuth client it was issued to (spec R7)
 LOGIN_CLIENT_META = 'oauth_login_client_id'
@@ -48,13 +51,13 @@ def uses_oauth_app(config_type: str | None, data: dict | None) -> bool:
 
 def unavailable_reason(app: dict | None, project_id: int | None, config_type: str | None = None) -> str | None:
     """Why ``app`` (stored data plus ``label``) can't serve this project and credential type, or None."""
-    provider_id = CREDENTIAL_PROVIDERS.get(config_type) if config_type else None
+    provider_ids = CREDENTIAL_PROVIDERS.get(config_type, ()) if config_type else ()
     if not app:
-        label = OAUTH_PROVIDERS[provider_id].label if provider_id else 'OAuth'
+        label = OAUTH_PROVIDERS[provider_ids[0]].label if len(provider_ids) == 1 else 'OAuth'
         return f'The {label} app selected for this credential no longer exists'
     provider = provider_of(app)
     name = app.get('label') or f'The {provider.label} app'
-    if provider_id and OAUTH_PROVIDERS[provider_id] is not provider:
+    if provider_ids and provider not in [OAUTH_PROVIDERS[i] for i in provider_ids]:
         return f"{name} is a {provider.label} app and cannot be used by this credential"
     if config_type and not serves(app, config_type):
         return f"{name} is no longer offered for {config_type.capitalize()} credentials by your administrator"
@@ -157,11 +160,15 @@ def resolve_oauth_app(app_id, project_id: int | None, toolkit_type: str | None, 
     reason = unavailable_reason(app, project_id, toolkit_type)
     if reason:
         raise OAuthAppUnavailable(f"{reason}. Switch to Custom app.")
+    provider = provider_of(app)
     resolved = {
         'client_id': app.get('client_id'),
-        'oauth_discovery_endpoint': app.get('oauth_discovery_endpoint') or provider_of(app).default_discovery_endpoint,
         'auto_refresh_token': app.get('auto_refresh_token', True),
     }
+    if provider.uses_discovery_endpoint:
+        resolved['oauth_discovery_endpoint'] = app.get('oauth_discovery_endpoint') or provider.default_discovery_endpoint
+    if provider.self_hosted:
+        resolved['instance_url'] = app.get('instance_url')
     scopes = (app.get('scopes') or {}).get(toolkit_type) if toolkit_type else None
     if scopes:
         resolved['scopes'] = list(scopes)
@@ -180,12 +187,23 @@ def resolve_app_client(app_id, project_id: int | None, credential_type: str | No
         raise OAuthAppUnavailable(f"Unsupported credential type: {credential_type}")
     config = _load_app(app_id)
     resolved = resolve_oauth_app(app_id, project_id, toolkit_type=credential_type, unsecret=True, config=config)
+    data = config.data or {}
+    provider = provider_of(data)
+    endpoint = token_endpoint(data)
+    # Built from the stored app only; a mismatch means a corrupt record, so the secret stays here
+    if not token_host(data) or (urlparse(endpoint).hostname or '').lower() != token_host(data):
+        raise OAuthAppUnavailable(f'The {provider.label} app has no valid token host')
     return {
+        'provider': data.get('provider') or MICROSOFT_ENTRA,
         'client_id': resolved['client_id'],
         'client_secret': resolved['client_secret'],
-        'token_endpoint': token_endpoint(config.data or {}),
+        'token_endpoint': endpoint,
+        'authorize_endpoint': authorize_endpoint(data),
+        'rotates_refresh_token': provider.rotates_refresh_token,
+        'expired_errors': list(provider.expired_errors),
+        'post_login': provider.post_login,
         # The admin's scopes, never the caller's: the platform's client is used only for these
-        'scopes': resolved.get('scopes') or recommended_scopes(credential_type),
+        'scopes': resolved.get('scopes') or recommended_scopes(credential_type, provider),
         # Auto refresh token: offline_access is asked for only while it is on (#7415)
         'auto_refresh_token': resolved.get('auto_refresh_token', True),
     }
@@ -201,7 +219,7 @@ def _credential_schema(credential_type: str | None) -> dict:
     return getattr(entry, 'config_schema', None) or {}
 
 
-def scope_catalog(credential_type: str) -> dict:
+def scope_catalog(credential_type: str, provider=None) -> dict:
     """What an app offers for a credential type, read from the credential's own schema (#7327).
 
     ``options`` are the schema's scope checkboxes (value, label, description and flags such as
@@ -212,6 +230,10 @@ def scope_catalog(credential_type: str) -> dict:
     field = (schema.get('properties') or {}).get('scopes') or {}
     options = field.get('checkbox_options')
     default = field.get('default')
+    if not options and provider is not None and credential_type in provider.scope_options:
+        # The credential has no scope list (PAT-first types): the provider offers one
+        options = provider.scope_options[credential_type]
+        default = provider.scope_defaults.get(credential_type, [])
     return {
         'type': credential_type,
         'label': (schema.get('metadata') or {}).get('label') or credential_type,
@@ -221,9 +243,9 @@ def scope_catalog(credential_type: str) -> dict:
     }
 
 
-def recommended_scopes(credential_type: str | None) -> list[str]:
+def recommended_scopes(credential_type: str | None, provider=None) -> list[str]:
     """The credential type's default scopes, used when the app sets none for it."""
-    return scope_catalog(credential_type)['default_scopes'] if credential_type else []
+    return scope_catalog(credential_type, provider)['default_scopes'] if credential_type else []
 
 
 def oauth_provider_catalog() -> list[dict]:
@@ -234,11 +256,15 @@ def oauth_provider_catalog() -> list[dict]:
         catalog.append({
             'id': provider_id,
             'label': provider.label,
+            'group': provider.group,
             'default_discovery_endpoint': provider.default_discovery_endpoint,
             'discovery_endpoint_hint': provider.discovery_endpoint_hint,
+            'uses_discovery_endpoint': provider.uses_discovery_endpoint,
+            'self_hosted': provider.self_hosted,
+            'instance_url_hint': provider.instance_url_hint,
             'credential_types': [
                 # opt_in: off for new apps and for apps saved without a type list
-                {**scope_catalog(credential_type), 'opt_in': credential_type not in served_by_default}
+                {**scope_catalog(credential_type, provider), 'opt_in': credential_type not in served_by_default}
                 for credential_type in provider.credential_types
             ],
         })
@@ -257,8 +283,11 @@ def _checked_scopes(data: dict) -> dict:
     served = set(served if served is not None else default_credential_types(provider))
     scopes = dict(data.get('scopes') or {})
     for credential_type in provider.credential_types:
-        catalog = scope_catalog(credential_type)
+        catalog = scope_catalog(credential_type, provider)
         picked = scopes.get(credential_type) or []
+        if not picked and credential_type in provider.scope_options and credential_type in served:
+            # Provider-supplied lists: an app saved without scopes gets the recommended set
+            picked = scopes[credential_type] = list(catalog['default_scopes'])
         if catalog['options'] is None:
             if picked and provider.normalize_free_scopes:
                 try:
@@ -300,6 +329,9 @@ def effective_app_reference(config_type: str | None, data: dict | None, project_
     """The app a credential uses now: a resolved Default app wins over what it stores (spec R8),
     except for SharePoint App-only; otherwise its stored app, or None for its own (Custom) app."""
     if config_type not in OAUTH_APP_TOOLKIT_TYPES or _is_app_only(config_type, data):
+        return app_reference(data)
+    if config_type in PAT_CAPABLE_TYPES:
+        # A PAT credential never turns into an OAuth one, and Default apps of other providers never win
         return app_reference(data)
     default = default_app_for(config_type, project_id)
     if default:
@@ -422,6 +454,8 @@ def apply_oauth_app(payload: dict, config_type: str | None, project_id: int | No
 
 def reject_shared(config_type: str | None, shared) -> None:
     """Teams/Outlook/SharePoint credentials are never shared: each project gets its admin apps instead."""
+    if config_type in PAT_CAPABLE_TYPES:
+        return  # their PAT form is shareable; the OAuth form is checked in strip_app_client_fields
     if config_type in OAUTH_APP_TOOLKIT_TYPES and shared:
         raise ConfigurationError('shared', f'{config_type.capitalize()} credentials cannot be shared')
 
@@ -446,6 +480,21 @@ def strip_app_client_fields(config_type: str | None, data: dict | None, project_
     reason = unavailable_reason(_app_view(config) if config else None, project_id, config_type)
     if reason:
         raise ConfigurationError(APP_REFERENCE_FIELD, reason)
+    _check_instance_match(config.data or {}, data)
+
+
+def _check_instance_match(app: dict, data: dict) -> None:
+    """A Data Center app signs in at its own instance: the credential must point at that host."""
+    if not provider_of(app).self_hosted or not data.get('base_url'):
+        return
+    try:
+        base = urlparse(normalize_instance_url(data['base_url']))
+    except ValueError as e:
+        raise ConfigurationError('base_url', str(e)) from e
+    instance = urlparse(app.get('instance_url') or '')
+    if (base.hostname, base.port) != (instance.hostname, instance.port):
+        raise ConfigurationError(
+            'base_url', f"The selected app signs in at {app.get('instance_url')}; the base URL must be on that host")
 
 
 def decorate_credentials(items: list[dict], project_id: int | None) -> None:
@@ -478,7 +527,10 @@ def decorate_credentials(items: list[dict], project_id: int | None) -> None:
         data.pop('client_secret', None)
         if app:
             data['client_id'] = app.get('client_id')
-            data['oauth_discovery_endpoint'] = app.get('oauth_discovery_endpoint')
+            if provider_of(app).uses_discovery_endpoint:
+                data['oauth_discovery_endpoint'] = app.get('oauth_discovery_endpoint')
+            if app.get('instance_url'):
+                data['instance_url'] = app['instance_url']
             data['auto_refresh_token'] = app.get('auto_refresh_token', True)
             scopes = (app.get('scopes') or {}).get(item.get('type'))
             if scopes:
@@ -536,10 +588,13 @@ def list_available_apps(project_id: int, toolkit_type: str | None = None) -> lis
             'provider': app.get('provider') or MICROSOFT_ENTRA,
             'client_id': app.get('client_id'),
             'oauth_discovery_endpoint': app.get('oauth_discovery_endpoint'),
+            'instance_url': app.get('instance_url'),
             'is_default': bool(app.get('is_default')),
             'scopes': scopes.get(toolkit_type, []) if toolkit_type else scopes,
             'auto_refresh_token': app.get('auto_refresh_token', True),
         })
+    if toolkit_type in PAT_CAPABLE_TYPES:
+        return result  # Cloud and Data Center apps serve different sites: the user picks the matching one
     return [row for row in result if row['is_default']] or result
 
 
@@ -569,7 +624,8 @@ def check_app_connection(data: dict) -> dict:
     """Verify an app's client ID, secret and authority the way its provider allows."""
     check = _CONNECTION_CHECKS.get(data.get('provider') or MICROSOFT_ENTRA)
     if check is None:
-        return {'success': False, 'message': 'Test connection is not available for this provider'}
+        message = _NO_CHECK_MESSAGES.get(data.get('provider'), 'Test connection is not available for this provider')
+        return {'success': False, 'message': message}
     return check(data)
 
 
@@ -606,7 +662,40 @@ def _check_entra_connection(data: dict) -> dict:
     return {'success': False, 'message': (body.get('error_description') or 'Unexpected response').split('\r\n')[0][:300]}
 
 
-_CONNECTION_CHECKS = {MICROSOFT_ENTRA: _check_entra_connection}
+def _check_atlassian_dc_connection(data: dict) -> dict:
+    """Atlassian checks the code before the client, so only the client ID is confirmed, via authorize."""
+    import requests
+    from urllib.parse import parse_qs
+    try:
+        response = requests.get(authorize_endpoint(data), timeout=15, allow_redirects=False, params={
+            'client_id': data.get('client_id'), 'response_type': 'code', 'scope': 'READ',
+            'redirect_uri': 'https://localhost/elitea-connection-check',
+        })
+    except Exception as e:  # pylint: disable=W0703
+        log.warning(f'Atlassian Data Center app check failed: {e}')
+        return {'success': False, 'message': 'The instance URL could not be reached'}
+    location = response.headers.get('Location') or ''
+    error = (parse_qs(urlparse(location).query).get('errorName') or [''])[0]
+    if response.status_code == 404:
+        return {'success': False, 'message': 'No OAuth 2.0 endpoint at this URL; check the instance URL'}
+    if 'find client' in error.lower():
+        return {'success': False, 'message': 'The instance has no incoming application link with this client ID'}
+    if response.status_code in (302, 303) and '/plugins/servlet/oauth2/' in location:
+        return {'success': True, 'warning': True, 'message': (
+            'The instance knows this client ID. Atlassian cannot confirm the client secret before a user '
+            'signs in, so a wrong secret shows up at the first sign-in.')}
+    return {'success': False, 'message': f'Unexpected answer from the instance (HTTP {response.status_code})'}
+
+
+_CONNECTION_CHECKS = {
+    MICROSOFT_ENTRA: _check_entra_connection,
+    ATLASSIAN_DC: _check_atlassian_dc_connection,
+}
+# Atlassian Cloud answers every unauthenticated request with a login page: nothing to check
+_NO_CHECK_MESSAGES = {
+    ATLASSIAN_CLOUD: 'Atlassian Cloud cannot verify an app before a user signs in. The client ID and secret are '
+                     'confirmed at the first sign-in.',
+}
 
 
 def admin_view(config: Configuration | dict) -> dict:
@@ -646,6 +735,10 @@ def validated_app_data(values: dict, existing: dict | None = None) -> dict:
     stored = {k: v for k, v in (existing or {}).items() if k in OAuthApp.model_fields}
     if existing is not None and values.get('provider') and values['provider'] != (stored.get('provider') or MICROSOFT_ENTRA):
         raise ConfigurationError('provider', 'The provider of an app cannot be changed')
+    if existing is not None and 'instance_url' in values and stored.get('instance_url') and \
+            _same_instance(values.get('instance_url'), stored['instance_url']) is False:
+        # Logins and the secret belong to that host: a new instance is a new app
+        raise ConfigurationError('instance_url', 'The instance URL of an app cannot be changed; create a new app')
     if not (values.get('allowed_project_ids') if 'allowed_project_ids' in values else stored.get('allowed_project_ids')):
         raise ConfigurationError('allowed_project_ids', 'Select at least one project')
     try:
@@ -656,6 +749,13 @@ def validated_app_data(values: dict, existing: dict | None = None) -> dict:
     data['scopes'] = _checked_scopes(data)
     data['client_secret'] = app.client_secret.get_secret_value()
     return data
+
+
+def _same_instance(given, stored) -> bool:
+    try:
+        return normalize_instance_url(given) == stored
+    except ValueError:
+        return False
 
 
 def purge_replaced_secret(old_reference: str | None, new_reference: str | None) -> None:

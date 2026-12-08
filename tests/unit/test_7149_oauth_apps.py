@@ -260,7 +260,7 @@ def test_app_of_another_provider_cannot_serve_the_credential(modules, monkeypatc
         label='Other', credential_types=('other_type',), hosts=frozenset({'login.other.test'}),
         default_discovery_endpoint='https://login.other.test', discovery_endpoint_hint='', token_path='/token')
     monkeypatch.setitem(modules.apps.OAUTH_PROVIDERS, 'other', other)
-    monkeypatch.setitem(modules.apps.CREDENTIAL_PROVIDERS, 'other_type', 'other')
+    monkeypatch.setitem(modules.apps.CREDENTIAL_PROVIDERS, 'other_type', ('other',))
     assert 'cannot be used by this credential' in modules.apps.unavailable_reason(APP, 5, 'other_type')
     assert 'cannot be used by this credential' in modules.apps.unavailable_reason({**APP, 'provider': 'other'}, 5, 'teams')
 
@@ -541,7 +541,7 @@ def test_sign_in_uses_the_admin_scopes(modules, monkeypatch):
 def test_sign_in_falls_back_to_the_type_recommended_scopes(modules, monkeypatch):
     _set_apps(modules, monkeypatch, {**APP, 'label': 'Teams app', 'scopes': {}})
     monkeypatch.setattr(modules.apps, '_load_app', lambda app_id, fresh=False: modules.apps._public_apps()[0])
-    monkeypatch.setattr(modules.apps, 'recommended_scopes', lambda type_: ['User.ReadBasic.All'])
+    monkeypatch.setattr(modules.apps, 'recommended_scopes', lambda type_, provider=None: ['User.ReadBasic.All'])
     assert modules.apps.resolve_app_client('uuid-Teams app', 5, 'teams')['scopes'] == ['User.ReadBasic.All']
 
 
@@ -688,7 +688,7 @@ def _app_values(**overrides):
 
 
 def test_catalog_is_read_from_the_credential_schemas(schemas):
-    (provider,) = schemas.apps.oauth_provider_catalog()
+    provider = schemas.apps.oauth_provider_catalog()[0]
     assert provider['id'] == 'microsoft_entra'
     assert provider['default_discovery_endpoint'] == 'https://login.microsoftonline.com/organizations'
     types = {item['type']: item for item in provider['credential_types']}
