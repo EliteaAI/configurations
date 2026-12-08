@@ -96,36 +96,19 @@ def test_corrupt_record_never_releases_the_secret(modules, monkeypatch):
         modules.apps.resolve_app_client('uuid-Corp Jira', 5, 'jira')
 
 
-def _stub_get(monkeypatch, status, location=''):
-    calls = []
+@pytest.mark.parametrize('app', [DC_APP, CLOUD_APP])
+def test_atlassian_has_no_connection_check(modules, monkeypatch, app):
     requests = types.ModuleType('requests')
-    requests.get = lambda url, **kw: calls.append((url, kw)) or types.SimpleNamespace(
-        status_code=status, headers={'Location': location})
-    requests.post = lambda *a, **k: pytest.fail('the check must not send the secret')
+    requests.get = requests.post = lambda *a, **k: pytest.fail('no request may be sent')
     monkeypatch.setitem(sys.modules, 'requests', requests)
-    return calls
+    result = modules.apps.check_app_connection(app)
+    assert result['success'] is False and 'not available' in result['message']
 
 
-# Measured on Jira DC 10.3: a known client lands on consent/error with a redirect_uri complaint
-@pytest.mark.parametrize('status,location,ok,text', [
-    (303, 'https://jira.corp.test/jira/plugins/servlet/oauth2/error?errorName=invalid_request', True, 'knows'),
-    (303, 'https://jira.corp.test/jira/plugins/servlet/oauth2/error?errorName=Unable+to+find+client+with+that+Id',
-     False, 'no incoming application link'),
-    (404, '', False, 'instance URL'),
-    (200, '', False, 'Unexpected'),
-])
-def test_dc_check_probes_authorize_without_the_secret(modules, monkeypatch, status, location, ok, text):
-    calls = _stub_get(monkeypatch, status, location)
-    result = modules.apps.check_app_connection(DC_APP)
-    assert result['success'] is ok and text in result['message']
-    url, kw = calls[0]
-    assert url == 'https://jira.corp.test/jira/rest/oauth2/latest/authorize'
-    assert 'client_secret' not in kw['params']
-
-
-def test_cloud_check_explains_it_cannot_verify(modules):
-    result = modules.apps.check_app_connection(CLOUD_APP)
-    assert result['success'] is False and 'first sign-in' in result['message']
+def test_catalog_says_which_providers_support_the_check(modules, monkeypatch):
+    monkeypatch.setattr(modules.apps, '_credential_schema', lambda t: {})
+    flags = {p['id']: p['supports_check_connection'] for p in modules.apps.oauth_provider_catalog()}
+    assert flags == {'microsoft_entra': True, 'atlassian_cloud': False, 'atlassian_dc': False}
 
 
 def test_provider_scopes_fill_in_when_the_schema_has_none(modules, monkeypatch):

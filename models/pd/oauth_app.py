@@ -113,6 +113,8 @@ class OAuthProvider:
     scope_defaults: dict = field(default_factory=dict)
     # UI grouping of providers in the picker
     group: str = ''
+    # False: nothing can be verified before sign-in, so a successful sign-in is the check
+    supports_check_connection: bool = False
 
     @property
     def uses_discovery_endpoint(self) -> bool:
@@ -132,6 +134,7 @@ OAUTH_PROVIDERS: dict[str, OAuthProvider] = {
         default_credential_types=('teams', 'outlook', 'sharepoint'),
         normalize_free_scopes=normalize_graph_scopes,
         group='Microsoft',
+        supports_check_connection=True,
     ),
     ATLASSIAN_CLOUD: OAuthProvider(
         label='Atlassian Cloud',

@@ -20,7 +20,7 @@ from .exceptions import ConfigurationError, handle_validation_error
 from .local_tools import db, event_manager, log, purge_secrets, VaultClient
 from .models.configuration import Configuration
 from .models.pd.oauth_app import (
-    ATLASSIAN_CLOUD, ATLASSIAN_DC, CREDENTIAL_PROVIDERS, MICROSOFT_ENTRA, OAUTH_APP_TOOLKIT_TYPES, OAUTH_APP_TYPE,
+    CREDENTIAL_PROVIDERS, MICROSOFT_ENTRA, OAUTH_APP_TOOLKIT_TYPES, OAUTH_APP_TYPE,
     OAUTH_PROVIDERS, PAT_CAPABLE_TYPES, OAuthApp, authorize_endpoint, default_credential_types,
     normalize_instance_url, provider_of, serves, token_endpoint, token_host,
 )
@@ -262,6 +262,7 @@ def oauth_provider_catalog() -> list[dict]:
             'uses_discovery_endpoint': provider.uses_discovery_endpoint,
             'self_hosted': provider.self_hosted,
             'instance_url_hint': provider.instance_url_hint,
+            'supports_check_connection': provider.supports_check_connection,
             'credential_types': [
                 # opt_in: off for new apps and for apps saved without a type list
                 {**scope_catalog(credential_type, provider), 'opt_in': credential_type not in served_by_default}
@@ -623,9 +624,8 @@ _ENTRA_CHECK_ERRORS = {
 def check_app_connection(data: dict) -> dict:
     """Verify an app's client ID, secret and authority the way its provider allows."""
     check = _CONNECTION_CHECKS.get(data.get('provider') or MICROSOFT_ENTRA)
-    if check is None:
-        message = _NO_CHECK_MESSAGES.get(data.get('provider'), 'Test connection is not available for this provider')
-        return {'success': False, 'message': message}
+    if check is None or not provider_of(data).supports_check_connection:
+        return {'success': False, 'message': 'Test connection is not available for this provider'}
     return check(data)
 
 
@@ -662,40 +662,7 @@ def _check_entra_connection(data: dict) -> dict:
     return {'success': False, 'message': (body.get('error_description') or 'Unexpected response').split('\r\n')[0][:300]}
 
 
-def _check_atlassian_dc_connection(data: dict) -> dict:
-    """Atlassian checks the code before the client, so only the client ID is confirmed, via authorize."""
-    import requests
-    from urllib.parse import parse_qs
-    try:
-        response = requests.get(authorize_endpoint(data), timeout=15, allow_redirects=False, params={
-            'client_id': data.get('client_id'), 'response_type': 'code', 'scope': 'READ',
-            'redirect_uri': 'https://localhost/elitea-connection-check',
-        })
-    except Exception as e:  # pylint: disable=W0703
-        log.warning(f'Atlassian Data Center app check failed: {e}')
-        return {'success': False, 'message': 'The instance URL could not be reached'}
-    location = response.headers.get('Location') or ''
-    error = (parse_qs(urlparse(location).query).get('errorName') or [''])[0]
-    if response.status_code == 404:
-        return {'success': False, 'message': 'No OAuth 2.0 endpoint at this URL; check the instance URL'}
-    if 'find client' in error.lower():
-        return {'success': False, 'message': 'The instance has no incoming application link with this client ID'}
-    if response.status_code in (302, 303) and '/plugins/servlet/oauth2/' in location:
-        return {'success': True, 'warning': True, 'message': (
-            'The instance knows this client ID. Atlassian cannot confirm the client secret before a user '
-            'signs in, so a wrong secret shows up at the first sign-in.')}
-    return {'success': False, 'message': f'Unexpected answer from the instance (HTTP {response.status_code})'}
-
-
-_CONNECTION_CHECKS = {
-    MICROSOFT_ENTRA: _check_entra_connection,
-    ATLASSIAN_DC: _check_atlassian_dc_connection,
-}
-# Atlassian Cloud answers every unauthenticated request with a login page: nothing to check
-_NO_CHECK_MESSAGES = {
-    ATLASSIAN_CLOUD: 'Atlassian Cloud cannot verify an app before a user signs in. The client ID and secret are '
-                     'confirmed at the first sign-in.',
-}
+_CONNECTION_CHECKS = {MICROSOFT_ENTRA: _check_entra_connection}
 
 
 def admin_view(config: Configuration | dict) -> dict:
