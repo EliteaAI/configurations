@@ -141,6 +141,31 @@ def test_dc_credential_must_point_at_the_app_host(modules, monkeypatch):
                                                   'base_url': 'https://jira.corp.test/jira'}, 5)
 
 
+# Several instances can share a host under different context paths
+@pytest.mark.parametrize('base_url,ok', [
+    ('https://jira.corp.test/jira', True),
+    ('https://jira.corp.test/jira/', True),
+    ('https://JIRA.corp.test/jira/browse/EL', True),
+    ('https://jira.corp.test/jira2', False),
+    ('https://jira.corp.test/', False),
+    ('https://jira.corp.test:8443/jira', False),
+    ('http://jira.corp.test/jira', False),
+])
+def test_dc_base_url_must_be_under_the_instance(modules, monkeypatch, base_url, ok):
+    _set_apps(modules, monkeypatch, DC_APP)
+    monkeypatch.setattr(modules.apps, '_load_app', lambda app_id, fresh=False: modules.apps._public_apps()[0])
+    data = {'oauth_app_id': 'uuid-Corp Jira', 'base_url': base_url}
+    if ok:
+        modules.apps.strip_app_client_fields('jira', data, 5)
+    else:
+        with pytest.raises(modules.error):
+            modules.apps.strip_app_client_fields('jira', data, 5)
+
+
+def test_root_instance_covers_every_path_on_its_host(modules):
+    assert modules.apps.is_under_instance('https://jira.corp.test/browse', 'https://jira.corp.test')
+
+
 # AC3: Entra apps unchanged
 def test_entra_unchanged(modules):
     data = modules.apps.validated_app_data(_values())

@@ -485,17 +485,23 @@ def strip_app_client_fields(config_type: str | None, data: dict | None, project_
 
 
 def _check_instance_match(app: dict, data: dict) -> None:
-    """A Data Center app signs in at its own instance: the credential must point at that host."""
+    """A Data Center app signs in at its own instance: the credential must point at that instance."""
     if not provider_of(app).self_hosted or not data.get('base_url'):
         return
     try:
         base = urlparse(normalize_instance_url(data['base_url']))
     except ValueError as e:
         raise ConfigurationError('base_url', str(e)) from e
-    instance = urlparse(app.get('instance_url') or '')
-    if (base.hostname, base.port) != (instance.hostname, instance.port):
+    if not is_under_instance(base.geturl(), app.get('instance_url') or ''):
         raise ConfigurationError(
-            'base_url', f"The selected app signs in at {app.get('instance_url')}; the base URL must be on that host")
+            'base_url', f"The selected app signs in at {app.get('instance_url')}; the base URL must be under it")
+
+
+def is_under_instance(base_url: str, instance_url: str) -> bool:
+    """Same scheme, host and port, and a path at or below the instance path (whole segments only)."""
+    if not instance_url:
+        return False
+    return base_url == instance_url or base_url.startswith(instance_url.rstrip('/') + '/')
 
 
 def decorate_credentials(items: list[dict], project_id: int | None) -> None:
