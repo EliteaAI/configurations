@@ -6,6 +6,7 @@ Admins can configure the prompt *content* in DB, but cannot invent new keys.
 
 # Add new keys here as the platform grows.
 SERVICE_PROMPT_KEYS: tuple[str, ...] = (
+    'analyze_agent_from_monitoring',
     'code_assistant',
     'configure_node_with_ai',
     'decision_assistant',
