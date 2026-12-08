@@ -1,0 +1,15 @@
+{
+  "$schema": "https://elitea.ai/admin-config-schema/v1",
+  "plugin": "configurations",
+  "properties": {
+    "oauth_apps_allow_http_instance_url": {
+      "type": "boolean",
+      "title": "OAuth apps: allow http instance URLs",
+      "description": "Lets Data Center OAuth apps use an http:// instance URL (test instances only: the client secret is sent unencrypted). Checked at sign-in too: turning it off stops existing http apps.",
+      "path": "oauth_apps.allow_http_instance_url",
+      "section": "auth",
+      "default": false,
+      "requires_restart": false
+    }
+  }
+}
