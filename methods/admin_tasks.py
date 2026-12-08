@@ -501,6 +501,9 @@ class Method:  # pylint: disable=E1101,R0903,W0201
         - V2 taught `{ id: end_node, type: END }` as a separate node in the nodes list
         - Correct schema: `transition: END` on the last real node; no separate end_node entry
 
+        V3 → V4: generate/edit drafts and the authoring reference drop `printer` nodes and the
+        `name` field rule, and use `tool` / `toolkit_name` on toolkit, mcp and agent nodes (#7770).
+
         Schedule draft: `generate_schedule_draft` moves from the agent and pipeline text to the
         text with the `{toolkit_indexes}` slot and the `index_name` field. The task name keeps
         "pipeline" because it is already registered.
