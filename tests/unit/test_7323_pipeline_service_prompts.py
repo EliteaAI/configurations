@@ -157,6 +157,9 @@ class TestGeneratePipelineDraftSlots:
     def test_entry_point_rule_present(self, prompt):
         assert "entry_point" in prompt
 
+    def test_no_required_name_field_rule(self, prompt):
+        assert "must have a non-empty `name` field" not in prompt
+
 
 # ---------------------------------------------------------------------------
 # Template slots — edit_pipeline_draft
@@ -186,6 +189,9 @@ class TestEditPipelineDraftSlots:
 
     def test_return_complete_yaml_rule_present(self, prompt):
         assert "COMPLETE" in prompt
+
+    def test_no_required_name_field_rule(self, prompt):
+        assert "must have a non-empty `name` field" not in prompt
 
 
 # ---------------------------------------------------------------------------
@@ -226,7 +232,7 @@ class TestPipelineAuthoringReference:
         return mods.defaults.SERVICE_PROMPT_DEFAULTS["pipeline_authoring_reference"]
 
     def test_is_a_reference_document(self, prompt):
-        assert "Pipeline Authoring Reference" in prompt
+        assert prompt.startswith("# Pipeline YAML: the shape")
 
     def test_covers_node_types(self, prompt):
         for node_type in ("llm", "code", "agent", "toolkit", "router", "decision"):
@@ -237,6 +243,10 @@ class TestPipelineAuthoringReference:
 
     def test_documents_entry_point(self, prompt):
         assert "entry_point" in prompt
+
+    def test_has_no_printer_node_or_tool_name_key(self, prompt):
+        assert "type: printer" not in prompt
+        assert "tool_name:" not in prompt
 
 
 # ---------------------------------------------------------------------------
@@ -271,6 +281,14 @@ class TestPipelinePromptPastDefaults:
                     f"{key}: current default must not equal a past version "
                     f"(would cause migration to report it as 'up_to_date' for wrong reasons)"
                 )
+
+    @pytest.mark.parametrize("key, constant", [
+        ("generate_pipeline_draft", "_GENERATE_PIPELINE_DRAFT_V4"),
+        ("edit_pipeline_draft", "_EDIT_PIPELINE_DRAFT_V4"),
+        ("pipeline_authoring_reference", "_PIPELINE_AUTHORING_REFERENCE_V3"),
+    ])
+    def test_previous_default_is_registered(self, mods, past, key, constant):
+        assert getattr(mods.defaults, constant) in past[key]
 
     def test_configure_node_not_in_past_defaults(self, past):
         """configure_node_with_ai has no past versions — it is new in EL-7323."""
