@@ -696,15 +696,18 @@ def clear_stored_login(project_id: int, configuration_uuid: str, expected_type: 
     if data.get("used_dcr"):
         drop |= {"client_id", "client_secret", "used_dcr"}
     old_secrets = {v for k, v in data.items() if k in drop and isinstance(v, str) and v.startswith('{{secret.')}
+    # Pinned to the token read here: a rotation keeps the generation, and would otherwise leave its token unpurged
+    stored = data.get("refresh_token")
+    pin = _unsecret_value(project_id, stored) if stored else None
     try:
         update_configuration(project_id, config_id, {"data": {k: v for k, v in data.items() if k not in drop}},
-                             expected_generation=generation)
+                             expected_generation=generation, expected_refresh_token=pin)
     except ConfigurationError as e:
-        if e.field != "generation":
+        if e.field not in ("generation", "refresh_token"):
             raise
         if not _retry:
             raise
-        # A token rotation landed meanwhile: retry once on the fresh row
+        # An edit or a token rotation landed meanwhile: retry once on the fresh row
         return _retry_clear(project_id, configuration_uuid, expected_type)
     if old_secrets:
         try:

@@ -117,7 +117,7 @@ def test_7643_log_out_retries_once_after_a_concurrent_rotation(env):
     calls = []
     original = env.utils.update_configuration
 
-    def flaky(project_id, config_id, payload, expected_generation=None):
+    def flaky(project_id, config_id, payload, expected_generation=None, **_):
         calls.append(expected_generation)
         if len(calls) == 1:
             raise sys.modules[f'{PACKAGE}.exceptions'].ConfigurationError('generation', 'modified')
@@ -188,3 +188,40 @@ def test_7915_a_write_refused_for_a_changed_token_is_a_soft_false(env):
     env.utils.update_configuration = refuse
     assert env.utils.save_stored_login(3, 'uuid-m', 'mcp_login', {'refresh_token': None},
                                        expected_refresh_token='rt-old') is False
+
+
+
+# --- #7915 review follow-up: log out is pinned to the token it read ----------------------------------------------
+
+def test_7915_log_out_pins_the_token_it_read(env):
+    assert env.utils.clear_stored_login(3, 'uuid-m', 'mcp_login') is True
+    assert env.pinned == 'rt-old'      # the vault value of {{secret.rt}}, compared inside the write
+
+
+def test_7915_log_out_after_a_rotation_retries_and_purges_the_rotated_token(env, monkeypatch):
+    # The first read saw token A; a rotation then stored B with the generation unchanged. The pinned write refuses,
+    # the retry reads the fresh row and logs out B, so the purged secret is B's, not A's (A is already gone).
+    rows = iter([(9, 4, {'url': 'https://mcp', 'refresh_token': '{{secret.rt}}'}),
+                 (9, 4, {'url': 'https://mcp', 'refresh_token': '{{secret.rt-b}}'})])
+    monkeypatch.setattr(env.utils, '_find_login_configuration', lambda *a: next(rows))
+    env.vault['{{secret.rt-b}}'] = 'rt-b'
+    pins = []
+
+    def write(project_id, config_id, payload, expected_generation=None, keep_generation=False,
+              expected_refresh_token=None):
+        pins.append(expected_refresh_token)
+        if expected_refresh_token != 'rt-b':      # the row now holds B
+            raise sys.modules[f'{PACKAGE}.exceptions'].ConfigurationError('refresh_token', 'changed')
+        env.updates.append((project_id, config_id, payload, expected_generation))
+    monkeypatch.setattr(env.utils, 'update_configuration', write)
+
+    assert env.utils.clear_stored_login(3, 'uuid-m', 'mcp_login') is True
+    assert pins == ['rt-old', 'rt-b']
+    assert env.updates[-1][2]['data'] == {'url': 'https://mcp'}
+    assert env.purged == [{'{{secret.rt-b}}'}]
+
+
+def test_7915_log_out_with_no_stored_token_is_not_pinned(env, monkeypatch):
+    monkeypatch.setattr(env.utils, '_find_login_configuration', lambda *a: (9, 4, {'url': 'https://mcp'}))
+    assert env.utils.clear_stored_login(3, 'uuid-m', 'mcp_login') is True
+    assert env.pinned is None
