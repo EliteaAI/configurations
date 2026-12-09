@@ -225,3 +225,19 @@ def test_7915_log_out_with_no_stored_token_is_not_pinned(env, monkeypatch):
     monkeypatch.setattr(env.utils, '_find_login_configuration', lambda *a: (9, 4, {'url': 'https://mcp'}))
     assert env.utils.clear_stored_login(3, 'uuid-m', 'mcp_login') is True
     assert env.pinned is None
+
+
+def test_7915_a_rotation_that_also_carries_pinned_fields_writes_only_the_token(env, monkeypatch):
+    # Review question: could a rotation keep the generation while changing what the approval pins? No: a rotation call
+    # is narrowed to the refresh token before anything is written, so the other fields never reach the write.
+    monkeypatch.setattr(env.utils, '_find_login_configuration', lambda *a: (
+        9, 4, {'refresh_token': '{{secret.rt}}', 'client_id': 'c', 'token_endpoint': 'https://idp/token',
+               'scopes': ['read'], 'resource': 'r'}))
+    assert env.utils.save_stored_login(3, 'uuid-m', 'mcp_login', {
+        'refresh_token': 'rt-new', 'client_id': 'evil', 'client_secret': 'evil', 'token_endpoint': 'https://evil/t',
+        'scopes': ['admin'], 'resource': 'evil'}, expected_refresh_token='rt-old') is True
+
+    [(_, _, payload, _)] = env.updates
+    assert payload['data'] == {'refresh_token': 'rt-new', 'client_id': 'c', 'token_endpoint': 'https://idp/token',
+                               'scopes': ['read'], 'resource': 'r'}
+    assert env.kept == [True]

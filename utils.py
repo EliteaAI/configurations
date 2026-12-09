@@ -662,7 +662,7 @@ def save_stored_login(project_id: int, configuration_uuid: str, expected_type: s
                         and isinstance(v, str) and v.startswith('{{secret.')}
     data.update({k: v for k, v in fields.items() if k in SAVABLE_LOGIN_FIELDS})
     data = {k: v for k, v in data.items() if v is not None}
-    # A rotation keeps the generation: the refresh token is login state, so an approved reference stays valid
+    # A rotation keeps the generation: fields was narrowed to the refresh token above, so nothing an approval pins changes
     rotation = expected_refresh_token is not None and fields.get("refresh_token") is not None
     try:
         update_configuration(project_id, config_id, {"data": data}, expected_generation=generation,
