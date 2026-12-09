@@ -15,7 +15,7 @@ from .models.pd.configuration import (
 from .models.pd.registry import CONFIG_TYPE_REGISTRY, owned_entry
 from .exceptions import ConfigurationError, handle_validation_error
 from .folder_access import folder_exclusion_clause
-from .oauth_apps import OAUTH_APP_TOOLKIT_TYPES, apply_oauth_app, record_login_client, reject_shared, resolve_on_use, strip_app_client_fields, decorate_credentials
+from .oauth_apps import OAUTH_APP_TOOLKIT_TYPES, apply_oauth_app, record_login_client, reject_shared, resolve_on_use, strip_app_client_fields, decorate_credentials, stored_login_oauth
 from .models.pd.registry import ADMIN_MANAGED_TYPES
 
 # Credentials whose login only Main reads and writes (refresh token never expanded into toolkits)
@@ -315,22 +315,32 @@ def drop_unbound_login(previous_data: dict | None, new_data: dict | None, unsecr
 
 
 def update_configuration(project_id: int, config_id: int, update_payload: dict,
-                         expected_generation: int | None = None, owner: str | None = None) -> dict:
+                         expected_generation: int | None = None, owner: str | None = None,
+                         keep_generation: bool = False, expected_refresh_token: str | None = None) -> dict:
     """
     Update an existing configuration entity in the database.
     Properly handles secret fields by storing them in vault.
-    Every change to `data` increments `generation`; when `expected_generation` is given and differs
+    Every change to `data` increments `generation`, unless `keep_generation` (a token rotation: the login is
+    not what an approval covers); when `expected_generation` is given and differs
     from the stored one, nothing is changed and ConfigurationError("generation", ...) is raised.
+    `expected_refresh_token` pins the stored login: it is compared under a row lock, in the write's own transaction.
     Returns the updated configuration as a dict.
     """
 
     status_changed = 'status_ok' in update_payload or 'status_logs' in update_payload
     with db.get_session(project_id) as session:
-        config: Configuration = session.query(Configuration).filter_by(id=config_id).first()
+        query = session.query(Configuration).filter_by(id=config_id)
+        if expected_refresh_token is not None:
+            query = query.with_for_update()  # a rotation keeps the generation, so the token check must be atomic
+        config: Configuration = query.first()
         if not config:
             raise ValueError(f"Configuration with id {config_id} not found")
         if expected_generation is not None and config.generation != expected_generation:
             raise ConfigurationError("generation", "Configuration was modified concurrently")
+        if expected_refresh_token is not None:
+            stored = (config.data or {}).get('refresh_token')
+            if not stored or _unsecret_value(project_id, stored) != expected_refresh_token:
+                raise ConfigurationError("refresh_token", "Stored login was changed concurrently")
 
         from .routing_access import validate_routing_write
         new_title = update_payload.get('elitea_title')
@@ -401,7 +411,7 @@ def update_configuration(project_id: int, config_id: int, update_payload: dict,
                     log.error(f"Error storing secrets during update: {str(e)}")
                     raise ConfigurationError("data", f"Failed to store secret fields: {str(e)}")
         
-        if 'data' in update_payload:
+        if 'data' in update_payload and not keep_generation:
             config.generation = (config.generation or 1) + 1
 
         # Apply all updates to the configuration
@@ -652,10 +662,13 @@ def save_stored_login(project_id: int, configuration_uuid: str, expected_type: s
                         and isinstance(v, str) and v.startswith('{{secret.')}
     data.update({k: v for k, v in fields.items() if k in SAVABLE_LOGIN_FIELDS})
     data = {k: v for k, v in data.items() if v is not None}
+    # A rotation keeps the generation: fields was narrowed to the refresh token above, so nothing an approval pins changes
+    rotation = expected_refresh_token is not None and fields.get("refresh_token") is not None
     try:
-        update_configuration(project_id, config_id, {"data": data}, expected_generation=generation)
+        update_configuration(project_id, config_id, {"data": data}, expected_generation=generation,
+                             keep_generation=rotation, expected_refresh_token=expected_refresh_token)
     except ConfigurationError as e:
-        if e.field == "generation":
+        if e.field in ("generation", "refresh_token"):
             return False
         raise
     if previous_secrets:
@@ -683,15 +696,18 @@ def clear_stored_login(project_id: int, configuration_uuid: str, expected_type: 
     if data.get("used_dcr"):
         drop |= {"client_id", "client_secret", "used_dcr"}
     old_secrets = {v for k, v in data.items() if k in drop and isinstance(v, str) and v.startswith('{{secret.')}
+    # Pinned to the token read here: a rotation keeps the generation, and would otherwise leave its token unpurged
+    stored = data.get("refresh_token")
+    pin = _unsecret_value(project_id, stored) if stored else None
     try:
         update_configuration(project_id, config_id, {"data": {k: v for k, v in data.items() if k not in drop}},
-                             expected_generation=generation)
+                             expected_generation=generation, expected_refresh_token=pin)
     except ConfigurationError as e:
-        if e.field != "generation":
+        if e.field not in ("generation", "refresh_token"):
             raise
         if not _retry:
             raise
-        # A token rotation landed meanwhile: retry once on the fresh row
+        # An edit or a token rotation landed meanwhile: retry once on the fresh row
         return _retry_clear(project_id, configuration_uuid, expected_type)
     if old_secrets:
         try:
@@ -736,6 +752,9 @@ def get_stored_login(project_id: int, user_id, configuration_uuid: str, expected
             return None
         login = {key: data.get(key) for key in STORED_LOGIN_FIELDS}
         login.update(configuration_uuid=str(config.uuid), type=config.type, project_id=config.project_id)
+        oauth = stored_login_oauth(data, config.project_id)
+        if oauth:
+            login['oauth'] = oauth
         return login
     return None
 
