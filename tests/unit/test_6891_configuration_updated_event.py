@@ -155,3 +155,58 @@ def test_7915_the_concurrent_edit_guard_still_applies_to_a_rotation(utils):
     _stored_at(3, {'api_key': '{{secret.old}}'})
     with pytest.raises(sys.modules[f'{PACKAGE}.exceptions'].ConfigurationError):
         utils.update_configuration(2, 4, {'data': {'api_key': 'x'}}, expected_generation=2, keep_generation=True)
+
+
+# --- #7915 review: a stale expiry-clear must not erase a completed rotation ----------------------------------------
+# A rotation keeps the generation, so the generation no longer catches an interleaved write: the write itself has to
+# compare the token it expected, in its own transaction.
+
+def _login_row(utils, monkeypatch, token_ref='{{secret.rt-b}}'):
+    events = _stored('open_ai', 'ai_credentials', {'refresh_token': token_ref, 'api_base': 'https://a'})
+    session = sys.modules[f'{PACKAGE}.local_tools'].db.get_session.return_value.__enter__.return_value
+    config = session.query.return_value.filter_by.return_value.first.return_value
+    session.query.return_value.filter_by.return_value.with_for_update.return_value.first.return_value = config
+    config.generation = 5
+    plain = {'{{secret.rt-a}}': 'rt-a', '{{secret.rt-b}}': 'rt-b'}
+    monkeypatch.setattr(utils, '_unsecret_value', lambda project_id, ref: plain.get(ref, ref))
+    return config, session
+
+
+def test_7915_a_stale_clear_cannot_erase_a_completed_rotation(utils, monkeypatch):
+    # The clear read token A and passed its own check; a rotation then replaced A with B and kept generation 5.
+    config, _ = _login_row(utils, monkeypatch, token_ref='{{secret.rt-b}}')
+    with pytest.raises(sys.modules[f'{PACKAGE}.exceptions'].ConfigurationError) as refused:
+        utils.update_configuration(2, 4, {'data': {'api_base': 'https://a'}}, expected_generation=5,
+                                   expected_refresh_token='rt-a')
+    assert refused.value.field == 'refresh_token'
+    assert config.data == {'refresh_token': '{{secret.rt-b}}', 'api_base': 'https://a'}   # B is still there
+    assert config.generation == 5
+
+
+def test_7915_the_pinned_write_goes_through_when_the_token_is_still_the_expected_one(utils, monkeypatch):
+    config, _ = _login_row(utils, monkeypatch, token_ref='{{secret.rt-a}}')
+    utils.update_configuration(2, 4, {'data': {'refresh_token': '{{secret.rt-new}}', 'api_base': 'https://a'}},
+                               expected_generation=5, keep_generation=True, expected_refresh_token='rt-a')
+    assert config.data['refresh_token'] == '{{secret.rt-new}}'
+    assert config.generation == 5
+
+
+def test_7915_the_pinned_read_takes_the_row_lock(utils, monkeypatch):
+    # the comparison and the write must not be separated by another writer: the read locks the row
+    _, session = _login_row(utils, monkeypatch, token_ref='{{secret.rt-a}}')
+    utils.update_configuration(2, 4, {'data': {'api_base': 'https://a'}}, expected_refresh_token='rt-a',
+                               keep_generation=True)
+    assert session.query.return_value.filter_by.return_value.with_for_update.called
+
+
+def test_7915_an_unpinned_write_does_not_lock(utils, monkeypatch):
+    _, session = _login_row(utils, monkeypatch, token_ref='{{secret.rt-a}}')
+    utils.update_configuration(2, 4, {'data': {'api_base': 'https://a'}})
+    assert not session.query.return_value.filter_by.return_value.with_for_update.called
+
+
+def test_7915_a_cleared_login_is_refused_too(utils, monkeypatch):
+    # nothing stored (it was cleared by someone else): a pinned write has nothing to compare, so it is refused
+    config, _ = _login_row(utils, monkeypatch, token_ref=None)
+    with pytest.raises(sys.modules[f'{PACKAGE}.exceptions'].ConfigurationError):
+        utils.update_configuration(2, 4, {'data': {'api_base': 'https://a'}}, expected_refresh_token='rt-a')

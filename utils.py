@@ -316,23 +316,31 @@ def drop_unbound_login(previous_data: dict | None, new_data: dict | None, unsecr
 
 def update_configuration(project_id: int, config_id: int, update_payload: dict,
                          expected_generation: int | None = None, owner: str | None = None,
-                         keep_generation: bool = False) -> dict:
+                         keep_generation: bool = False, expected_refresh_token: str | None = None) -> dict:
     """
     Update an existing configuration entity in the database.
     Properly handles secret fields by storing them in vault.
     Every change to `data` increments `generation`, unless `keep_generation` (a token rotation: the login is
     not what an approval covers); when `expected_generation` is given and differs
     from the stored one, nothing is changed and ConfigurationError("generation", ...) is raised.
+    `expected_refresh_token` pins the stored login: it is compared under a row lock, in the write's own transaction.
     Returns the updated configuration as a dict.
     """
 
     status_changed = 'status_ok' in update_payload or 'status_logs' in update_payload
     with db.get_session(project_id) as session:
-        config: Configuration = session.query(Configuration).filter_by(id=config_id).first()
+        query = session.query(Configuration).filter_by(id=config_id)
+        if expected_refresh_token is not None:
+            query = query.with_for_update()  # a rotation keeps the generation, so the token check must be atomic
+        config: Configuration = query.first()
         if not config:
             raise ValueError(f"Configuration with id {config_id} not found")
         if expected_generation is not None and config.generation != expected_generation:
             raise ConfigurationError("generation", "Configuration was modified concurrently")
+        if expected_refresh_token is not None:
+            stored = (config.data or {}).get('refresh_token')
+            if not stored or _unsecret_value(project_id, stored) != expected_refresh_token:
+                raise ConfigurationError("refresh_token", "Stored login was changed concurrently")
 
         from .routing_access import validate_routing_write
         new_title = update_payload.get('elitea_title')
@@ -658,9 +666,9 @@ def save_stored_login(project_id: int, configuration_uuid: str, expected_type: s
     rotation = expected_refresh_token is not None and fields.get("refresh_token") is not None
     try:
         update_configuration(project_id, config_id, {"data": data}, expected_generation=generation,
-                             keep_generation=rotation)
+                             keep_generation=rotation, expected_refresh_token=expected_refresh_token)
     except ConfigurationError as e:
-        if e.field == "generation":
+        if e.field in ("generation", "refresh_token"):
             return False
         raise
     if previous_secrets:

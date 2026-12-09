@@ -24,11 +24,13 @@ def env(utils, monkeypatch):
 
     state.kept = []
 
-    def update(project_id, config_id, payload, expected_generation=None, keep_generation=False):
+    def update(project_id, config_id, payload, expected_generation=None, keep_generation=False,
+               expected_refresh_token=None):
         if state.conflict:
             raise sys.modules[f'{PACKAGE}.exceptions'].ConfigurationError('generation', 'modified')
         state.updates.append((project_id, config_id, payload, expected_generation))
         state.kept.append(keep_generation)
+        state.pinned = expected_refresh_token
     monkeypatch.setattr(utils, 'update_configuration', update)
     monkeypatch.setattr(utils, 'purge_secrets', lambda project_id, secrets_to_delete: state.purged.append(
         set(secrets_to_delete)))
@@ -170,3 +172,19 @@ def test_7915_a_dead_token_clear_pinned_to_itself_is_not_a_rotation(env):
     assert env.utils.save_stored_login(3, 'uuid-m', 'mcp_login', {'refresh_token': None},
                                        expected_refresh_token='rt-old') is True
     assert env.kept == [False]
+
+
+def test_7915_the_token_pin_travels_with_the_write(env):
+    # the check must be made by the write itself, under its lock: save_stored_login only passes the pin on
+    env.utils.save_stored_login(3, 'uuid-m', 'mcp_login', {'refresh_token': 'rt-new'}, expected_refresh_token='rt-old')
+    assert env.pinned == 'rt-old'
+
+
+def test_7915_a_write_refused_for_a_changed_token_is_a_soft_false(env):
+    env.conflict = False
+
+    def refuse(*args, **kwargs):
+        raise sys.modules[f'{PACKAGE}.exceptions'].ConfigurationError('refresh_token', 'changed')
+    env.utils.update_configuration = refuse
+    assert env.utils.save_stored_login(3, 'uuid-m', 'mcp_login', {'refresh_token': None},
+                                       expected_refresh_token='rt-old') is False
