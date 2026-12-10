@@ -15,7 +15,7 @@ from ...folder_access import require_folder_access
 from ...oauth_apps import decorate_credentials
 
 TRACING_DENIED = {"error": "Tracing configurations are managed by project admins"}
-STORED_LOGIN_DENIED = "Only project admins can log in or out on a team credential"
+STORED_LOGIN_DENIED = "Viewers cannot log in or out on a team credential"
 ADMIN_MANAGED_DENIED = {"error": "This configuration is managed in the Admin Portal"}
 PROJECT_SETTINGS_DENIED = {"error": "Project settings are managed by project admins"}
 

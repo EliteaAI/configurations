@@ -189,7 +189,7 @@ class API(APIBase):
             return {"error": "This configuration is managed in the Admin Portal", "field": "type"}, 403
 
         if (data.get('data') or {}).get('refresh_token') and not can_manage_stored_login(project_id, data['author_id']):
-            return {"error": "Only project admins can log in or out on a team credential",
+            return {"error": "Viewers cannot log in or out on a team credential",
                     "field": "refresh_token"}, 403
 
         try:
