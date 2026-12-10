@@ -35,6 +35,8 @@ from .models.pd.registry import ADMIN_MANAGED_TYPES, CONFIG_TYPE_REGISTRY
 TRACING_CATEGORY = 'tracing'
 TRACING_TYPE_FALLBACK = frozenset({'langfuse'})
 ADMIN_ROLE_NAMES = frozenset({'admin', 'super_admin', 'system'})
+# Editors keep a team credential's login up alongside admins; only Viewers (executors) are kept out
+STORED_LOGIN_ROLE_NAMES = ADMIN_ROLE_NAMES | {'editor'}
 
 _RPC_TIMEOUT = 5
 
@@ -75,17 +77,21 @@ def is_own_personal_project(project_id: int, user_id: int | None) -> bool:
         return False
 
 
-def is_project_admin(project_id: int, user_id: int) -> bool:
-    # Not admin_check_user_is_admin: its `'admin' in name.lower()` test also accepts
-    # project-defined roles such as "billing-admin" that carry none of an admin's authority
+def has_project_role(project_id: int, user_id: int, role_names: frozenset[str]) -> bool:
     try:
         roles = rpc_manager.timeout(_RPC_TIMEOUT).admin_get_user_roles(
             project_id=project_id, user_id=user_id
         ) or []
-        return any(role.get('name') in ADMIN_ROLE_NAMES for role in roles)
+        return any(role.get('name') in role_names for role in roles)
     except Exception as e:
-        log.warning(f'Unable to resolve admin role for user {user_id} in project {project_id}: {e}')
+        log.warning(f'Unable to resolve roles for user {user_id} in project {project_id}: {e}')
         return False
+
+
+def is_project_admin(project_id: int, user_id: int) -> bool:
+    # Not admin_check_user_is_admin: its `'admin' in name.lower()` test also accepts
+    # project-defined roles such as "billing-admin" that carry none of an admin's authority
+    return has_project_role(project_id, user_id, ADMIN_ROLE_NAMES)
 
 
 def can_manage_tracing(project_id: int, user_id: int | None) -> bool:
@@ -139,6 +145,11 @@ def stored_login_changed(previous_data: dict | None, new_data: dict | None, conf
 
 
 def can_manage_stored_login(project_id: int, user_id: int | None) -> bool:
-    # Same rule as tracing: everyone in the project runs on the login, so only admins (or the owner of
-    # their own personal project) may log in or out on a team credential
-    return can_manage_tracing(project_id, user_id)
+    # Everyone in the project runs on a team credential's login, so editors and admins keep it up and Viewers
+    # cannot log in or out of it. The owner of a personal project always may (it grants editor, but a failing
+    # role lookup must not revoke it).
+    if not user_id:
+        return False
+    return has_project_role(project_id, user_id, STORED_LOGIN_ROLE_NAMES) or is_own_personal_project(
+        project_id, user_id
+    )
