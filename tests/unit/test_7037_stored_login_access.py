@@ -1,8 +1,8 @@
-"""Only project admins (or a personal-project owner) may log in or out on a credential.
+"""Project editors and admins (and a personal-project owner) may log in or out on a credential; Viewers may not.
 
 Everyone in a team project runs toolkits on a team credential's stored Microsoft login, so setting,
-clearing or replacing its ``refresh_token`` acts on behalf of the whole team and is admin-only. Other
-credential edits stay open to editors.
+clearing or replacing its ``refresh_token`` acts on behalf of the whole team. Viewers (executors) only run
+toolkits and never change it.
 """
 
 import importlib.util
@@ -161,8 +161,32 @@ def test_team_admin_may_manage_stored_login():
     assert module.can_manage_stored_login(25, 3) is True
 
 
-def test_team_editor_may_not_manage_stored_login():
-    module = load_tracing_access(rpc=FakeRpc(admin_project_users={25: {3}}))
+def test_team_editor_may_manage_stored_login():
+    rpc = FakeRpc(admin_project_users={25: {3}})
+    rpc.extra_roles = {(25, 6): ["editor", "viewer"]}
+    module = load_tracing_access(rpc=rpc)
+    assert module.can_manage_stored_login(25, 6) is True
+
+
+def test_team_viewer_may_not_manage_stored_login():
+    rpc = FakeRpc(admin_project_users={25: {3}})
+    rpc.extra_roles = {(25, 7): ["viewer"]}
+    module = load_tracing_access(rpc=rpc)
+    assert module.can_manage_stored_login(25, 7) is False
+
+
+def test_editor_role_does_not_open_tracing_or_project_settings():
+    # Only stored login widened: tracing and project settings stay admin-only
+    rpc = FakeRpc(admin_project_users={25: {3}})
+    rpc.extra_roles = {(25, 6): ["editor", "viewer"]}
+    module = load_tracing_access(rpc=rpc)
+    assert module.can_manage_tracing(25, 6) is False
+    assert module.can_manage_project_settings(25, 6) is False
+
+
+def test_failing_role_lookup_does_not_revoke_the_personal_project_owner():
+    module = load_tracing_access(rpc=FakeRpc(raises=True), personal_projects={6: 40})
+    assert module.can_manage_stored_login(40, 6) is True
     assert module.can_manage_stored_login(25, 6) is False
 
 
