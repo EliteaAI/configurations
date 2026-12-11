@@ -1,6 +1,6 @@
 {
   "name": "configurations",
-  "version": "0.228",
+  "version": "0.229",
   "depends_on": [
     "shared"
   ],
