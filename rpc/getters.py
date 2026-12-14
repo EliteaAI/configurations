@@ -106,10 +106,12 @@ class RPC:
 
     @web.rpc('configurations_save_stored_login', 'save_stored_login')
     def configurations_save_stored_login(self, project_id: int, configuration_uuid: str, expected_type: str,
-                                         fields: dict, expected_refresh_token: str | None = None) -> bool:
+                                         fields: dict, expected_refresh_token: str | None = None,
+                                         login_meta: dict | None = None) -> bool:
         """Server-side write of a saved login; callers check who may manage it (or it is a token rotation)."""
         from ..utils import save_stored_login
-        return save_stored_login(project_id, configuration_uuid, expected_type, fields, expected_refresh_token)
+        return save_stored_login(project_id, configuration_uuid, expected_type, fields, expected_refresh_token,
+                                 login_meta=login_meta)
 
     @web.rpc('configurations_get_by_uuid_in_project')
     def configurations_get_by_uuid_in_project(self, project_id: int, configuration_uuid: str,
@@ -122,6 +124,12 @@ class RPC:
             return None
         data = {k: v for k, v in found[2].items() if k != 'refresh_token'}
         return {'id': found[0], 'uuid': str(configuration_uuid), 'data': VaultClient(project_id).unsecret(data)}
+
+    @web.rpc('configurations_sign_in_target', 'sign_in_target')
+    def configurations_sign_in_target(self, project_id: int, configuration_uuid: str, expected_type: str) -> dict | None:
+        """Settings and effective app client of a credential, for Main's server-side sign-in exchange (#7917)."""
+        from ..utils import get_sign_in_target
+        return get_sign_in_target(project_id, configuration_uuid, expected_type)
 
     @web.rpc('configurations_clear_stored_login', 'clear_stored_login')
     def configurations_clear_stored_login(self, project_id: int, configuration_uuid: str, expected_type: str) -> bool:

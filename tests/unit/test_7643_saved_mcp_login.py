@@ -23,6 +23,8 @@ def env(utils, monkeypatch):
                             state.rows.get(uuid_)) if type_ == 'mcp_login' else None)
 
     state.kept = []
+    state.meta = {}
+    monkeypatch.setattr(utils, '_read_meta', lambda project_id, config_id: dict(state.meta))
 
     def update(project_id, config_id, payload, expected_generation=None, keep_generation=False,
                expected_refresh_token=None):
@@ -101,7 +103,8 @@ def test_7643_stored_login_fields_cover_mcp(env):
 
 def test_7643_server_side_save_refuses_other_types(env, monkeypatch):
     monkeypatch.setattr(env.utils, '_find_login_configuration', lambda *a: (1, 1, {'refresh_token': 'x'}))
-    assert env.utils.save_stored_login(3, 'uuid-o', 'outlook', {'refresh_token': 'y', 'url': 'z'}) is False
+    # #7917 widened the server-saved types to every OAuth sign-in type; a PAT-only type stays refused
+    assert env.utils.save_stored_login(3, 'uuid-o', 'github', {'refresh_token': 'y', 'url': 'z'}) is False
     assert env.updates == []
 
 

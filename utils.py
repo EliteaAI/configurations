@@ -18,8 +18,43 @@ from .folder_access import folder_exclusion_clause
 from .oauth_apps import OAUTH_APP_TOOLKIT_TYPES, apply_oauth_app, record_login_client, reject_shared, resolve_on_use, strip_app_client_fields, decorate_credentials, stored_login_oauth
 from .models.pd.registry import ADMIN_MANAGED_TYPES
 
-# Credentials whose login only Main reads and writes (refresh token never expanded into toolkits)
-SERVER_SAVED_LOGIN_TYPES = frozenset({"mcp_login"})
+# Credentials whose login only Main reads and writes: the refresh token never reaches a browser or a toolkit (#7917)
+SERVER_SAVED_LOGIN_TYPES = frozenset({"mcp_login", "dataverse", *OAUTH_APP_TOOLKIT_TYPES})
+# Expanded toolkits still read the Microsoft/Dataverse login until the SDK refresh moves to Main (#7918)
+EXPANSION_HIDDEN_LOGIN_TYPES = frozenset({"mcp_login"})
+# The login part of a credential: written by the sign-in exchange only, never by a credential POST/PUT
+LOGIN_ONLY_FIELDS = ("refresh_token", "account")
+# Non-secret sign-in facts (account, Atlassian cloud_id) live in meta: the credential schemas have no such fields
+LOGIN_META_KEY = "login"
+LOGIN_WRITE_REFUSED = "The login is set by Sign in only; refresh_token cannot be written through the credential API"
+
+
+def hide_stored_login(item: dict) -> dict:
+    """Replace a read credential's stored login by `saved_login: bool`; the token itself never leaves Main."""
+    data = item.get('data')
+    if item.get('type') in SERVER_SAVED_LOGIN_TYPES and isinstance(data, dict):
+        data['saved_login'] = bool(data.pop('refresh_token', None))
+    return item
+
+
+def keep_stored_login(config_type: str | None, previous: dict | None, new: dict | None) -> None:
+    """An edit cannot carry the login, so the stored one stays unless a bound setting changes (#7491)."""
+    if config_type not in SERVER_SAVED_LOGIN_TYPES or not isinstance(new, dict):
+        return
+    new.pop('saved_login', None)
+    for key in LOGIN_ONLY_FIELDS:
+        if key in (previous or {}) and key not in new:
+            new[key] = previous[key]
+
+
+def keep_login_meta(config_type: str | None, previous_meta: dict | None, new_meta: dict | None) -> dict | None:
+    """The browser echoes meta back on save; the sign-in facts in it are the stored ones, never the caller's."""
+    if config_type not in SERVER_SAVED_LOGIN_TYPES or not isinstance(new_meta, dict):
+        return new_meta
+    new_meta = {k: v for k, v in new_meta.items() if k != LOGIN_META_KEY}
+    if (previous_meta or {}).get(LOGIN_META_KEY):
+        new_meta[LOGIN_META_KEY] = previous_meta[LOGIN_META_KEY]
+    return new_meta
 
 
 def parse_ids_filter(ids: str | list | None, max_ids: int = 100) -> list[int]:
@@ -316,7 +351,8 @@ def drop_unbound_login(previous_data: dict | None, new_data: dict | None, unsecr
 
 def update_configuration(project_id: int, config_id: int, update_payload: dict,
                          expected_generation: int | None = None, owner: str | None = None,
-                         keep_generation: bool = False, expected_refresh_token: str | None = None) -> dict:
+                         keep_generation: bool = False, expected_refresh_token: str | None = None,
+                         expected_login_reference=False) -> dict:
     """
     Update an existing configuration entity in the database.
     Properly handles secret fields by storing them in vault.
@@ -324,13 +360,14 @@ def update_configuration(project_id: int, config_id: int, update_payload: dict,
     not what an approval covers); when `expected_generation` is given and differs
     from the stored one, nothing is changed and ConfigurationError("generation", ...) is raised.
     `expected_refresh_token` pins the stored login: it is compared under a row lock, in the write's own transaction.
+    `expected_login_reference` pins the stored login reference as read (None = no login); False means no pin.
     Returns the updated configuration as a dict.
     """
 
     status_changed = 'status_ok' in update_payload or 'status_logs' in update_payload
     with db.get_session(project_id) as session:
         query = session.query(Configuration).filter_by(id=config_id)
-        if expected_refresh_token is not None:
+        if expected_refresh_token is not None or expected_login_reference is not False:
             query = query.with_for_update()  # a rotation keeps the generation, so the token check must be atomic
         config: Configuration = query.first()
         if not config:
@@ -341,6 +378,8 @@ def update_configuration(project_id: int, config_id: int, update_payload: dict,
             stored = (config.data or {}).get('refresh_token')
             if not stored or _unsecret_value(project_id, stored) != expected_refresh_token:
                 raise ConfigurationError("refresh_token", "Stored login was changed concurrently")
+        if expected_login_reference is not False and (config.data or {}).get('refresh_token') != expected_login_reference:
+            raise ConfigurationError("refresh_token", "The login changed meanwhile; reload the credential and save again")
 
         from .routing_access import validate_routing_write
         new_title = update_payload.get('elitea_title')
@@ -365,6 +404,9 @@ def update_configuration(project_id: int, config_id: int, update_payload: dict,
                                                unsecret=lambda ref: _unsecret_value(project_id, ref))
             if dropped_login:
                 log.info(f'Credential {config_id} in project {project_id}: login settings changed, stored login removed')
+                current_meta = update_payload.get('meta', getattr(config, 'meta', None)) or {}
+                if LOGIN_META_KEY in current_meta:
+                    update_payload['meta'] = _login_meta_update(current_meta, {})
             if config.type in OAUTH_APP_TOOLKIT_TYPES:
                 meta = record_login_client(config.type, update_payload['data'], config.data,
                                            update_payload.get('meta', config.meta), project_id)
@@ -492,7 +534,7 @@ def _merge_configuration(payload: dict, config: Configuration, public_project_id
     resolve_on_use(payload, config, config.project_id)
     apply_oauth_app(payload, config.type, config.project_id, unsecret)
 
-    if config.type in SERVER_SAVED_LOGIN_TYPES:
+    if config.type in EXPANSION_HIDDEN_LOGIN_TYPES:
         # The long-lived login stays in Main (read only via get_stored_login), never in an expanded toolkit
         payload['saved_login'] = bool(payload.pop('refresh_token', None))
         payload.pop('client_secret', None)
@@ -641,12 +683,32 @@ def _find_login_configuration(project_id: int, configuration_uuid: str, expected
         return (config.id, config.generation, dict(config.data or {})) if config else None
 
 
+def _read_meta(project_id: int, config_id: int) -> dict:
+    with db.get_session(project_id) as session:
+        row = session.query(Configuration.meta).filter_by(id=config_id).first()
+    return dict(row[0] or {}) if row else {}
+
+
+def _login_meta_update(meta: dict, login_meta: dict | None) -> dict | None:
+    """meta with the sign-in facts replaced; None when they stay as they are."""
+    if login_meta is None:
+        return None
+    meta = dict(meta)
+    facts = {k: v for k, v in login_meta.items() if v is not None}
+    if facts:
+        meta[LOGIN_META_KEY] = facts
+    else:
+        meta.pop(LOGIN_META_KEY, None)
+    return meta
+
+
 def save_stored_login(project_id: int, configuration_uuid: str, expected_type: str, fields: dict,
-                      expected_refresh_token: str | None = None) -> bool:
-    """Write login fields of a credential in its own project; False when it is gone or was re-logged meanwhile."""
+                      expected_refresh_token: str | None = None, login_meta: dict | None = None) -> bool:
+    """Write login fields of a credential in its own project; False when it is gone or was re-logged meanwhile.
+    ``login_meta`` (sign-in only) replaces the account and cloud_id kept in meta."""
     if expected_refresh_token is not None:
         # A token rotation only ever replaces the refresh token, for any stored-login type
-        fields = {"refresh_token": fields.get("refresh_token")}
+        fields, login_meta = {"refresh_token": fields.get("refresh_token")}, None
     elif expected_type not in SERVER_SAVED_LOGIN_TYPES:
         return False
     found = _find_login_configuration(project_id, configuration_uuid, expected_type)
@@ -664,8 +726,12 @@ def save_stored_login(project_id: int, configuration_uuid: str, expected_type: s
     data = {k: v for k, v in data.items() if v is not None}
     # A rotation keeps the generation: fields was narrowed to the refresh token above, so nothing an approval pins changes
     rotation = expected_refresh_token is not None and fields.get("refresh_token") is not None
+    payload = {"data": data}
+    new_meta = _login_meta_update(_read_meta(project_id, config_id), login_meta) if login_meta is not None else None
+    if new_meta is not None:
+        payload["meta"] = new_meta
     try:
-        update_configuration(project_id, config_id, {"data": data}, expected_generation=generation,
+        update_configuration(project_id, config_id, payload, expected_generation=generation,
                              keep_generation=rotation, expected_refresh_token=expected_refresh_token)
     except ConfigurationError as e:
         if e.field in ("generation", "refresh_token"):
@@ -692,6 +758,7 @@ def clear_stored_login(project_id: int, configuration_uuid: str, expected_type: 
     if not found:
         return False
     config_id, generation, data = found
+    meta = _read_meta(project_id, config_id)
     drop = {"refresh_token", "account"}
     if data.get("used_dcr"):
         drop |= {"client_id", "client_secret", "used_dcr"}
@@ -700,8 +767,10 @@ def clear_stored_login(project_id: int, configuration_uuid: str, expected_type: 
     stored = data.get("refresh_token")
     pin = _unsecret_value(project_id, stored) if stored else None
     try:
-        update_configuration(project_id, config_id, {"data": {k: v for k, v in data.items() if k not in drop}},
-                             expected_generation=generation, expected_refresh_token=pin)
+        payload = {"data": {k: v for k, v in data.items() if k not in drop}}
+        if LOGIN_META_KEY in meta:
+            payload["meta"] = _login_meta_update(meta, {})
+        update_configuration(project_id, config_id, payload, expected_generation=generation, expected_refresh_token=pin)
     except ConfigurationError as e:
         if e.field not in ("generation", "refresh_token"):
             raise
@@ -715,6 +784,52 @@ def clear_stored_login(project_id: int, configuration_uuid: str, expected_type: 
         except Exception:  # pylint: disable=W0703
             log.warning("clear_stored_login: old secrets of %s were not purged", configuration_uuid)
     return True
+
+
+def _same_setting(sent, stored) -> bool:
+    sent = sent.get_secret_value() if isinstance(sent, SecretStr) else sent
+    sent, stored = (v.strip() if isinstance(v, str) else v for v in (sent, stored))
+    return (sent or None) == (stored or None)
+
+
+def stored_login_for_check(project_id: int, user_id, configuration_uuid, config_type: str, sent: dict):
+    """Saved refresh token a check of this credential may use, or None; only while the sent settings match the saved
+    ones, so an edited client or tenant is never tested with the old login (#7917)."""
+    if not configuration_uuid or config_type not in SERVER_SAVED_LOGIN_TYPES - EXPANSION_HIDDEN_LOGIN_TYPES:
+        return None
+    if not isinstance(sent, dict) or sent.get('refresh_token'):
+        return None
+    login = get_stored_login(project_id, user_id, configuration_uuid, config_type)
+    if not login or login.get('type') != config_type:
+        return None
+    for key in LOGIN_BOUND_FIELDS:
+        if key in sent and key in login and not _same_setting(sent[key], login.get(key)):
+            return None
+    return login.get('refresh_token')
+
+
+def get_sign_in_target(project_id: int, configuration_uuid: str, expected_type: str) -> dict | None:
+    """Settings and effective app client for a server-side sign-in, no refresh token; ``{'error'}`` if the app is gone."""
+    from .oauth_apps import app_reference, resolve_app_client, uses_oauth_app
+    try:
+        uuid_value = uuidlib.UUID(str(configuration_uuid))
+    except (TypeError, ValueError):
+        return None
+    with db.get_session(project_id) as session:
+        config = session.query(Configuration).filter_by(uuid=uuid_value, type=expected_type).first()
+        if config is None:
+            return None
+        data = {k: v for k, v in (config.data or {}).items() if k != 'refresh_token'}
+        data = VaultClient(project_id).unsecret(data)
+        target = {'id': config.id, 'uuid': str(config.uuid), 'type': config.type, 'project_id': config.project_id}
+        try:
+            # The same client the stored login is refreshed with later (a winning Default app included)
+            resolve_on_use(data, config, config.project_id)
+            app = resolve_app_client(app_reference(data), config.project_id, config.type) \
+                if uses_oauth_app(config.type, data) else None
+        except LookupError as e:
+            return {**target, 'error': str(e)}
+    return {**target, 'data': data, 'app': app}
 
 
 def get_stored_login(project_id: int, user_id, configuration_uuid: str, expected_type: str):
@@ -1172,6 +1287,8 @@ def get_configurations(
             project_items.append(config_data)
 
         decorate_credentials(project_items, project_id)
+        for item in project_items:
+            hide_stored_login(item)
 
         # Add project configurations to response
         response.update({
@@ -1238,6 +1355,8 @@ def get_configurations(
                 shared_items.append(config_data)
 
             decorate_credentials(shared_items, project_id)
+            for item in shared_items:
+                hide_stored_login(item)
 
             # Add shared configurations to response
             response["shared"] = {
