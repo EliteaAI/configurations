@@ -109,7 +109,7 @@ def _load(harness, filename):
     def expand_configuration(**kwargs):
         harness.expand_calls.append(kwargs)
 
-    _module(f"{PACKAGE}.utils", expand_configuration=expand_configuration)
+    _module(f"{PACKAGE}.utils", expand_configuration=expand_configuration, stored_login_for_check=lambda *_: None)
     request = type("Request", (), {"json": property(lambda _: harness.json),
                                    "args": property(lambda _: harness.args)})()
     _module("flask", request=request)
