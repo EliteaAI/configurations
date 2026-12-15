@@ -10,7 +10,10 @@ from ...tracing_access import (
     can_manage_project_settings, can_manage_stored_login, can_manage_tracing, is_project_settings_type,
     is_tracing_type, stored_login_changed,
 )
-from ...utils import update_configuration, delete_configuration, get_options_for_nested_fields
+from ...utils import (
+    LOGIN_WRITE_REFUSED, SERVER_SAVED_LOGIN_TYPES, delete_configuration, get_options_for_nested_fields,
+    hide_stored_login, keep_login_meta, keep_stored_login, update_configuration,
+)
 from ...folder_access import require_folder_access
 from ...oauth_apps import decorate_credentials
 
@@ -34,6 +37,12 @@ def read_configuration(project_id: int, config_id: int) -> tuple[str | None, dic
             id=config_id, project_id=project_id
         ).first()
     return (row[0], row[1] or {}, row[2]) if row else (None, {}, None)
+
+
+def read_meta(project_id: int, config_id: int) -> dict:
+    with db.get_session(project_id) as session:
+        row = session.query(Configuration.meta).filter_by(id=config_id, project_id=project_id).first()
+    return dict(row[0] or {}) if row else {}
 
 
 def refuse_write(project_id: int, config_type: str | None, title: str | None = None) -> tuple[dict, int] | None:
@@ -103,6 +112,7 @@ class API(APIBase):
 
             config_data = ConfigurationDetails.model_validate(config).model_dump(mode='json')
             decorate_credentials([config_data], project_id)
+            hide_stored_login(config_data)
 
             config_data["options"] = get_options_for_nested_fields(
                 project_id, public_project_id, config.type, True  # Include shared configs
@@ -147,11 +157,21 @@ class API(APIBase):
         refused = refuse_write(project_id, config_type, new_title if new_title != stored_title else None)
         if refused:
             return refused
+        login_pin = False
+        if 'data' in update_payload and config_type in SERVER_SAVED_LOGIN_TYPES:
+            if (update_payload['data'] or {}).get('refresh_token'):
+                return {"error": LOGIN_WRITE_REFUSED, "field": "refresh_token"}, 400
+            keep_stored_login(config_type, stored_data, update_payload['data'])
+            # A sign-in landing between the read above and this write must not be undone by the edit
+            login_pin = stored_data.get('refresh_token')
+        if 'meta' in update_payload:
+            update_payload['meta'] = keep_login_meta(config_type, read_meta(project_id, config_id), update_payload['meta'])
         if 'data' in update_payload and stored_login_changed(stored_data, update_payload['data'], config_type):
             if not can_manage_stored_login(project_id, auth.current_user().get('id')):
                 return {"error": STORED_LOGIN_DENIED, "field": "refresh_token"}, 403
         try:
-            updated_config = update_configuration(project_id, config_id, update_payload=update_payload)
+            updated_config = update_configuration(project_id, config_id, update_payload=update_payload,
+                                                  expected_login_reference=login_pin)
         except ConfigurationError as ce:
             log.warning(f"Configuration error on update in field '{ce.field}': {ce.message}")
             return ce.to_dict(), 400
@@ -163,7 +183,7 @@ class API(APIBase):
             }, 500
         if not updated_config:
             return {"error": "Configuration not found"}, 404
-        return ConfigurationDetails.model_validate(updated_config).model_dump(mode='json'), 200
+        return hide_stored_login(ConfigurationDetails.model_validate(updated_config).model_dump(mode='json')), 200
 
     @register_openapi(
         name="Delete Configuration",

@@ -72,7 +72,11 @@ class Harness:
         self.json = None
         self.stored_type = None
         self.stored_title = None
+        self.stored_data = {}
+        self.stored_meta = {}
         self.store_calls = []
+        self.store_args = []
+        self.login_helpers = {}
 
     def load(self, filename):
         _module(API_PACKAGE).__path__ = [str(ROOT)]
@@ -82,7 +86,10 @@ class Harness:
         harness = self
 
         class Session:
-            def query(self, *_):
+            columns = ()
+
+            def query(self, *columns):
+                self.columns = tuple(getattr(c, "name", c) for c in columns)
                 return self
 
             def filter_by(self, **_):
@@ -92,7 +99,9 @@ class Harness:
                 return harness.stored_type
 
             def first(self):
-                return (harness.stored_type, {}, harness.stored_title) if harness.stored_type else None
+                if self.columns == ("meta",):
+                    return (harness.stored_meta,)
+                return (harness.stored_type, harness.stored_data, harness.stored_title) if harness.stored_type else None
 
             def __enter__(self):
                 return self
@@ -103,6 +112,7 @@ class Harness:
         def record(name, result):
             def call(*args, **kwargs):
                 self.store_calls.append(name)
+                self.store_args.append((args, kwargs))
                 return result
             return call
 
@@ -119,7 +129,9 @@ class Harness:
                 db=types.SimpleNamespace(get_session=lambda _project_id: Session()),
                 config=types.SimpleNamespace(ADMINISTRATION_MODE="administration", DEFAULT_MODE="default"),
                 rpc_manager=None)
-        _module(f"{API_PACKAGE}.models.configuration", Configuration=types.SimpleNamespace(type="type", data="data", elitea_title="elitea_title"))
+        column = lambda name: types.SimpleNamespace(name=name)
+        _module(f"{API_PACKAGE}.models.configuration", Configuration=types.SimpleNamespace(
+            type=column("type"), data=column("data"), elitea_title=column("elitea_title"), meta=column("meta")))
         _module(f"{API_PACKAGE}.models.pd.configuration", ConfigurationCreateBase=model,
                 ConfigurationDetails=model, ConfigurationUpdate=model)
         _module(f"{API_PACKAGE}.models.pd.registry",
@@ -129,7 +141,10 @@ class Harness:
                 can_manage_stored_login=lambda *_: True, stored_login_changed=lambda *_: False,
                 is_tracing_type=lambda _type: False, is_project_settings_type=lambda _type: False,
                 can_manage_project_settings=lambda *_: True)
-        _module(f"{API_PACKAGE}.utils", get_configurations=record("list", {}),
+        login = {"LOGIN_META_KEY": "login", "LOGIN_WRITE_REFUSED": "refused",
+                 "SERVER_SAVED_LOGIN_TYPES": frozenset(), "hide_stored_login": lambda i: i,
+                 "keep_stored_login": lambda *a: None, "keep_login_meta": lambda t, p, n: n, **self.login_helpers}
+        _module(f"{API_PACKAGE}.utils", get_configurations=record("list", {}), **login,
                 create_configuration=record("create", {"id": 1}),
                 update_configuration=record("update", {"id": 1}),
                 delete_configuration=record("delete", True),

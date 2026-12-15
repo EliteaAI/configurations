@@ -10,7 +10,7 @@ from ...tracing_access import (
     can_manage_project_settings, can_manage_stored_login, can_manage_tracing, is_project_settings_type,
     is_tracing_type,
 )
-from ...utils import create_configuration, get_configurations
+from ...utils import LOGIN_META_KEY, LOGIN_WRITE_REFUSED, SERVER_SAVED_LOGIN_TYPES, create_configuration, get_configurations, hide_stored_login
 from ...exceptions import ConfigurationError
 from ...models.pd.registry import ADMIN_MANAGED_TYPES
 
@@ -188,12 +188,19 @@ class API(APIBase):
         if data.get('type') in ADMIN_MANAGED_TYPES:
             return {"error": "This configuration is managed in the Admin Portal", "field": "type"}, 403
 
-        if (data.get('data') or {}).get('refresh_token') and not can_manage_stored_login(project_id, data['author_id']):
-            return {"error": "Viewers cannot log in or out on a team credential",
-                    "field": "refresh_token"}, 403
+        if (data.get('data') or {}).get('refresh_token'):
+            if data.get('type') in SERVER_SAVED_LOGIN_TYPES:
+                return {"error": LOGIN_WRITE_REFUSED, "field": "refresh_token"}, 400
+            if not can_manage_stored_login(project_id, data['author_id']):
+                return {"error": "Viewers cannot log in or out on a team credential",
+                        "field": "refresh_token"}, 403
+        if isinstance(data.get('data'), dict) and data.get('type') in SERVER_SAVED_LOGIN_TYPES:
+            data['data'] = {k: v for k, v in data['data'].items() if k != 'saved_login'}
+            if isinstance(data.get('meta'), dict):
+                data['meta'] = {k: v for k, v in data['meta'].items() if k != LOGIN_META_KEY}
 
         try:
-            return create_configuration(data), 200
+            return hide_stored_login(create_configuration(data)), 200
         except ConfigurationError as ce:
             log.warning(f"Configuration error on create in field '{ce.field}': {ce.message}")
             return ce.to_dict(), 400

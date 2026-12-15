@@ -6,7 +6,7 @@ from pydantic import RootModel, ConfigDict
 
 from ...local_tools import APIBase, register_openapi, config as c
 from ...models.pd.registry import CONFIG_TYPE_REGISTRY
-from ...utils import expand_configuration
+from ...utils import expand_configuration, stored_login_for_check
 from ...local_tools import VaultClient
 from ...governed_probe import governed_check
 
@@ -76,6 +76,11 @@ class API(APIBase):
         vc = VaultClient(project_id)
         data = vc.unsecret(data)
         try:
+            # #7917: the browser no longer holds the login, so a check of a saved credential uses the stored one
+            stored = stored_login_for_check(project_id, auth.current_user().get('id'),
+                                            request.args.get('configuration_uuid'), config_type, data)
+            if stored and isinstance(data, dict):
+                data['refresh_token'] = stored
             expand_configuration(
                 payload=data,
                 current_project_id=project_id,
