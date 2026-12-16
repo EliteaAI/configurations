@@ -83,3 +83,10 @@ def test_7491_update_that_keeps_the_settings_keeps_the_login(utils, monkeypatch)
 
     assert result['data']['refresh_token'] == '{{secret.rt}}'
     assert purged == []
+
+
+def test_7919_changing_the_atlassian_site_drops_the_login(utils):
+    # Switching a signed-in Jira credential to another site must not keep the old site's login
+    jira = {'base_url': 'https://a.atlassian.net', 'oauth_app_id': 'app-1', 'refresh_token': '{{secret.rt}}'}
+    assert utils.drop_unbound_login(jira, {**jira, 'base_url': 'https://b.atlassian.net'}) == '{{secret.rt}}'
+    assert utils.drop_unbound_login(jira, {**jira, 'base_url': ' https://a.atlassian.net '}) is None
