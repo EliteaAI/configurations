@@ -20,8 +20,9 @@ from .models.pd.registry import ADMIN_MANAGED_TYPES
 
 # Credentials whose login only Main reads and writes: the refresh token never reaches a browser or a toolkit (#7917)
 SERVER_SAVED_LOGIN_TYPES = frozenset({"mcp_login", "dataverse", *OAUTH_APP_TOOLKIT_TYPES})
-# Expanded toolkits still read the Microsoft/Dataverse login until the SDK refresh moves to Main (#7918)
-EXPANSION_HIDDEN_LOGIN_TYPES = frozenset({"mcp_login"})
+# Main refreshes these mid-run (#7918), so their refresh token and client secret never reach a toolkit
+PLATFORM_REFRESHED_TYPES = frozenset({"dataverse", "outlook", "teams", "sharepoint", "ms_graph"})
+EXPANSION_HIDDEN_LOGIN_TYPES = frozenset({"mcp_login", *PLATFORM_REFRESHED_TYPES})
 # The login part of a credential: written by the sign-in exchange only, never by a credential POST/PUT
 LOGIN_ONLY_FIELDS = ("refresh_token", "account")
 # Non-secret sign-in facts (account, Atlassian cloud_id) live in meta: the credential schemas have no such fields
@@ -537,7 +538,8 @@ def _merge_configuration(payload: dict, config: Configuration, public_project_id
     if config.type in EXPANSION_HIDDEN_LOGIN_TYPES:
         # The long-lived login stays in Main (read only via get_stored_login), never in an expanded toolkit
         payload['saved_login'] = bool(payload.pop('refresh_token', None))
-        payload.pop('client_secret', None)
+        if payload['saved_login'] or config.type == "mcp_login":   # a Custom app with no saved login still needs it
+            payload.pop('client_secret', None)
 
     payload['configuration_uuid'] = str(config.uuid)
     payload['configuration_project_id'] = config.project_id
@@ -793,9 +795,9 @@ def _same_setting(sent, stored) -> bool:
 
 
 def stored_login_for_check(project_id: int, user_id, configuration_uuid, config_type: str, sent: dict):
-    """Saved refresh token a check of this credential may use, or None; only while the sent settings match the saved
-    ones, so an edited client or tenant is never tested with the old login (#7917)."""
-    if not configuration_uuid or config_type not in SERVER_SAVED_LOGIN_TYPES - EXPANSION_HIDDEN_LOGIN_TYPES:
+    """Saved login a check may use while the sent settings match the saved ones (#7917): an access token Main
+    redeemed for the platform-refreshed types (#7918), the refresh token for the others; None otherwise."""
+    if not configuration_uuid or config_type not in SERVER_SAVED_LOGIN_TYPES - {"mcp_login"}:
         return None
     if not isinstance(sent, dict) or sent.get('refresh_token'):
         return None
@@ -805,7 +807,16 @@ def stored_login_for_check(project_id: int, user_id, configuration_uuid, config_
     for key in LOGIN_BOUND_FIELDS:
         if key in sent and key in login and not _same_setting(sent[key], login.get(key)):
             return None
-    return login.get('refresh_token')
+    if config_type not in PLATFORM_REFRESHED_TYPES:
+        return login.get('refresh_token')
+    from .local_tools import rpc_manager  # pylint: disable=C0415
+    try:
+        return rpc_manager.timeout(25).elitea_core_stored_login_access_token(
+            project_id=project_id, user_id=user_id, configuration_uuid=str(configuration_uuid),
+            credential_type=config_type)
+    except Exception as e:  # pylint: disable=W0703
+        log.warning(f"stored_login_for_check: access token not resolved: {type(e).__name__}")
+        return None
 
 
 def get_sign_in_target(project_id: int, configuration_uuid: str, expected_type: str) -> dict | None:

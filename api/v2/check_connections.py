@@ -6,7 +6,7 @@ from pydantic import BaseModel, RootModel
 
 from ...local_tools import APIBase, VaultClient, register_openapi, config as c
 from ...models.pd.registry import CONFIG_TYPE_REGISTRY
-from ...utils import expand_configuration, stored_login_for_check
+from ...utils import PLATFORM_REFRESHED_TYPES, expand_configuration, stored_login_for_check
 from ...governed_probe import governed_check, is_governed
 from tools import auth
 from pylon.core.tools import log
@@ -77,7 +77,7 @@ class API(APIBase):
                 # #7917: list reads carry no login, so a saved credential is checked with its stored one
                 stored = stored_login_for_check(project_id, user_id, item.get('configuration_uuid'), config_type, data)
                 if stored:
-                    data['refresh_token'] = stored
+                    data['access_token' if config_type in PLATFORM_REFRESHED_TYPES else 'refresh_token'] = stored
                 expand_configuration(
                     payload=data,
                     current_project_id=project_id,

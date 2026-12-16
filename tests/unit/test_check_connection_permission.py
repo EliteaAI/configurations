@@ -86,7 +86,8 @@ def _load(harness, filename):
             return None
 
     _module(f"{PACKAGE}.models.pd.registry", CONFIG_TYPE_REGISTRY={"azure_open_ai": FakeModel})
-    _module(f"{PACKAGE}.utils", expand_configuration=lambda **_: None, stored_login_for_check=lambda *_: None)
+    _module(f"{PACKAGE}.utils", expand_configuration=lambda **_: None, stored_login_for_check=lambda *_: None,
+            PLATFORM_REFRESHED_TYPES=frozenset())
     # request.json is read at call time, after the test has set harness.json
     request = type("Request", (), {"json": property(lambda _: harness.json), "args": {}})()
     _module("flask", request=request)
