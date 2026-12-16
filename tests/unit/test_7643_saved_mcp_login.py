@@ -244,3 +244,45 @@ def test_7915_a_rotation_that_also_carries_pinned_fields_writes_only_the_token(e
     assert payload['data'] == {'refresh_token': 'rt-new', 'client_id': 'c', 'token_endpoint': 'https://idp/token',
                                'scopes': ['read'], 'resource': 'r'}
     assert env.kept == [True]
+
+
+# --- #7918: the Microsoft toolkits and Dataverse no longer refresh in the SDK, so their login stays in Main ---------
+
+@pytest.mark.parametrize('config_type', ['outlook', 'teams', 'sharepoint', 'ms_graph', 'dataverse'])
+def test_7918_expansion_drops_the_microsoft_login_secrets(env, monkeypatch, config_type):
+    class Cfg:
+        type, project_id, uuid, generation, elitea_title = config_type, 3, 'uuid-o', 2, 'mail'
+        data = {'client_id': 'c', 'refresh_token': '{{secret.rt}}', 'client_secret': '{{secret.cs}}'}
+    payload = {}
+    monkeypatch.setattr(env.utils, 'resolve_on_use', lambda *a: None)
+    monkeypatch.setattr(env.utils, 'apply_oauth_app', lambda *a: None)
+    env.utils._merge_configuration(payload, Cfg, public_project_id=1, current_project_id=3, unsecret=True)
+
+    assert 'refresh_token' not in payload and 'client_secret' not in payload
+    assert payload['saved_login'] is True and payload['client_id'] == 'c'
+
+
+@pytest.mark.parametrize('config_type', ['outlook', 'dataverse'])
+def test_7918_a_custom_app_with_no_saved_login_keeps_its_secret(env, monkeypatch, config_type):
+    # A browser-token run of a Custom app still needs its own client secret
+    class Cfg:
+        type, project_id, uuid, generation, elitea_title = config_type, 3, 'uuid-o', 2, 'mail'
+        data = {'client_id': 'c', 'client_secret': 'cs'}
+    payload = {}
+    monkeypatch.setattr(env.utils, 'resolve_on_use', lambda *a: None)
+    monkeypatch.setattr(env.utils, 'apply_oauth_app', lambda *a: None)
+    env.utils._merge_configuration(payload, Cfg, public_project_id=1, current_project_id=3, unsecret=True)
+    assert payload['saved_login'] is False and payload['client_secret'] == 'cs'
+
+
+@pytest.mark.parametrize('config_type', ['jira', 'confluence'])
+def test_7918_types_the_platform_does_not_refresh_yet_keep_their_login(env, monkeypatch, config_type):
+    # #7920/#7921 move these; until then their toolkit refreshes the login itself
+    class Cfg:
+        type, project_id, uuid, generation, elitea_title = config_type, 3, 'uuid-j', 2, 'jira'
+        data = {'client_id': 'c', 'refresh_token': 'rt', 'client_secret': 'cs'}
+    payload = {}
+    monkeypatch.setattr(env.utils, 'resolve_on_use', lambda *a: None)
+    monkeypatch.setattr(env.utils, 'apply_oauth_app', lambda *a: None)
+    env.utils._merge_configuration(payload, Cfg, public_project_id=1, current_project_id=3, unsecret=True)
+    assert payload['refresh_token'] == 'rt' and 'saved_login' not in payload

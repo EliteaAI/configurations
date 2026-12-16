@@ -5,6 +5,7 @@ with `save_stored_login`. Reads show `saved_login: bool`; a POST/PUT carrying `r
 ordinary edit (which no longer carries the token) keeps the stored login and the sign-in facts in meta.
 """
 import sys
+import types
 
 import pytest
 
@@ -160,15 +161,25 @@ def check(utils, monkeypatch):
 
     def stored(project_id, user_id, uuid_, type_):
         calls.append((project_id, user_id, uuid_, type_))
-        return dict(STORED) if uuid_ == 'u-1' and type_ == 'outlook' else None
+        if uuid_ == 'u-1' and type_ in ('outlook', 'jira'):
+            return {**STORED, 'type': type_}
+        return None
     monkeypatch.setattr(utils, 'get_stored_login', stored)
-    return lambda sent, uuid_='u-1', type_='outlook': utils.stored_login_for_check(3, 7, uuid_, type_, sent)
+    # #7918: Main's elitea_core redeems the saved login; only its access token comes back
+    asked = []
+    rpc = types.SimpleNamespace(elitea_core_stored_login_access_token=lambda **k: asked.append(k) or 'at-main')
+    monkeypatch.setitem(sys.modules, f"{utils.__name__.rsplit('.', 1)[0]}.local_tools",
+                        types.SimpleNamespace(rpc_manager=types.SimpleNamespace(timeout=lambda s: rpc)))
+    run = lambda sent, uuid_='u-1', type_='outlook': utils.stored_login_for_check(3, 7, uuid_, type_, sent)
+    run.asked = asked
+    return run
 
 
 def test_7917_check_of_an_unedited_credential_uses_the_stored_login(check):
     sent = {'client_id': 'c1', 'client_secret': 's1', 'oauth_discovery_endpoint': 'https://login.microsoftonline.com/t1',
             'scopes': ['Mail.Read']}
-    assert check(sent) == 'rt-stored'
+    assert check(sent) == 'at-main'   # an access token, never the refresh token (#7918)
+    assert check.asked == [{'project_id': 3, 'user_id': 7, 'configuration_uuid': 'u-1', 'credential_type': 'outlook'}]
 
 
 @pytest.mark.parametrize('edit', [{'client_id': 'other'}, {'client_secret': 'typed-new'},
@@ -184,6 +195,13 @@ def test_7917_no_reference_or_another_type_gets_nothing(check):
     assert check({'client_id': 'c1'}, type_='github') is None
     # mcp_login keeps its own path: its login is never put into an expanded payload
     assert check({'client_id': 'c1'}, type_='mcp_login') is None
+
+
+def test_7918_a_type_the_platform_does_not_refresh_yet_keeps_its_refresh_token(check):
+    # Jira/Confluence move to the mid-run refresh in #7920/#7921; until then their check redeems the login itself
+    sent = {'client_id': 'c1', 'client_secret': 's1', 'oauth_discovery_endpoint': 'https://login.microsoftonline.com/t1'}
+    assert check(sent, type_='jira') == 'rt-stored'
+    assert check.asked == []
 
 
 def test_7917_a_caller_sent_refresh_token_is_not_replaced(check):
