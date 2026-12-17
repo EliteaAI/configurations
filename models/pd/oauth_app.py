@@ -7,6 +7,7 @@ A self-hosted provider's app carries ``instance_url``: its token host, set by th
 """
 import re
 from dataclasses import dataclass, field
+from collections.abc import Set as AbstractSet
 from typing import Callable, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, StrictBool, field_validator, model_validator
@@ -56,38 +57,10 @@ def _option(value: str, description: str) -> dict:
     return {'value': value, 'label': value, 'description': description}
 
 
-# Scopes offered when the credential's own schema has no scope list (Jira, Confluence)
-_ATLASSIAN_CLOUD_SCOPES = {
-    'jira': [
-        _option('read:jira-work', 'Read issues, projects, boards and their content'),
-        _option('write:jira-work', 'Create and edit issues, comments and worklogs'),
-        _option('read:jira-user', 'Read users, groups and their profiles'),
-        _option('manage:jira-project', 'Manage project settings, components and versions'),
-    ],
-    'confluence': [
-        _option('read:confluence-content.all', 'Read pages, blog posts and comments'),
-        _option('read:confluence-space.summary', 'Read space summaries'),
-        _option('search:confluence', 'Search content and spaces'),
-        _option('write:confluence-content', 'Create and edit pages, blog posts and comments'),
-        _option('read:confluence-user', 'Read users'),
-    ],
-}
-_ATLASSIAN_CLOUD_DEFAULTS = {
-    'jira': ['read:jira-work', 'write:jira-work', 'read:jira-user'],
-    'confluence': ['read:confluence-content.all', 'read:confluence-space.summary', 'search:confluence',
-                   'write:confluence-content'],
-}
-_ATLASSIAN_DC_OPTIONS = [
-    _option('READ', 'View data the user can see'),
-    _option('WRITE', 'View and change data the user can change (includes READ)'),
-    _option('ADMIN', 'Administer the instance as the user (includes WRITE); rarely needed'),
-]
-
-
 @dataclass(frozen=True)
 class OAuthProvider:
     label: str
-    # Credential types that can reference an app of this provider instead of carrying their own client
+    # Types built into the platform; SDK schemas add theirs through metadata.oauth.providers (#7920)
     credential_types: tuple[str, ...]
     # The app's client secret is posted only to these hosts; a self-hosted provider uses its instance_url host
     hosts: frozenset[str]
@@ -108,9 +81,6 @@ class OAuthProvider:
     instance_url_hint: str = ''
     # Name of the hook run after sign-in (e.g. Atlassian cloud_id lookup); runs in the sign-in exchange
     post_login: str | None = None
-    # Fallback scope lists when the credential schema has none: {type: [options]}, {type: [defaults]}
-    scope_options: dict = field(default_factory=dict)
-    scope_defaults: dict = field(default_factory=dict)
     # UI grouping of providers in the picker
     group: str = ''
     # False: nothing can be verified before sign-in, so a successful sign-in is the check
@@ -145,7 +115,7 @@ OAUTH_PROVIDERS: dict[str, OAuthProvider] = {
     ),
     ATLASSIAN_CLOUD: OAuthProvider(
         label='Atlassian Cloud',
-        credential_types=('jira', 'confluence'),
+        credential_types=(),
         hosts=frozenset({'auth.atlassian.com'}),
         default_discovery_endpoint='',
         discovery_endpoint_hint='',
@@ -157,13 +127,11 @@ OAUTH_PROVIDERS: dict[str, OAuthProvider] = {
         refresh_scope='offline_access',
         supports_pkce=False,
         account_lookup='atlassian_cloud_me',
-        scope_options=_ATLASSIAN_CLOUD_SCOPES,
-        scope_defaults=_ATLASSIAN_CLOUD_DEFAULTS,
         group='Atlassian',
     ),
     ATLASSIAN_DC: OAuthProvider(
         label='Atlassian Data Center',
-        credential_types=('jira', 'confluence'),
+        credential_types=(),
         hosts=frozenset(),
         default_discovery_endpoint='',
         discovery_endpoint_hint='',
@@ -171,20 +139,91 @@ OAUTH_PROVIDERS: dict[str, OAuthProvider] = {
         authorize_path='/rest/oauth2/latest/authorize',
         rotates_refresh_token=True,
         self_hosted=True,
+        # DC answers a refresh token it never issued with HTTP 500 and this message, no OAuth error code
+        expired_errors=(*BASE_EXPIRED_ERRORS, 'Access token id not recognized'),
         account_lookup='atlassian_dc_myself',
         instance_url_hint='https://jira.example.com (base URL of the Jira or Confluence instance)',
-        scope_options={'jira': _ATLASSIAN_DC_OPTIONS, 'confluence': _ATLASSIAN_DC_OPTIONS},
-        scope_defaults={'jira': ['WRITE'], 'confluence': ['WRITE']},
         group='Atlassian',
     ),
 }
 
-# Credential type -> providers of the apps it may reference
+# Credential type -> providers of the apps it may reference; schema declarations are added on registration
 CREDENTIAL_PROVIDERS: dict[str, tuple[str, ...]] = {}
+_BUILT_IN_PROVIDERS: dict[str, tuple[str, ...]] = {}
 for _provider_id, _provider in OAUTH_PROVIDERS.items():
     for _type in _provider.credential_types:
-        CREDENTIAL_PROVIDERS[_type] = (*CREDENTIAL_PROVIDERS.get(_type, ()), _provider_id)
-OAUTH_APP_TOOLKIT_TYPES = tuple(CREDENTIAL_PROVIDERS)
+        _BUILT_IN_PROVIDERS[_type] = (*_BUILT_IN_PROVIDERS.get(_type, ()), _provider_id)
+CREDENTIAL_PROVIDERS.update(_BUILT_IN_PROVIDERS)
+
+
+def reset_credential_providers() -> None:
+    CREDENTIAL_PROVIDERS.clear()
+    CREDENTIAL_PROVIDERS.update(_BUILT_IN_PROVIDERS)
+
+
+class _LiveTypes(AbstractSet):
+    """Keys of CREDENTIAL_PROVIDERS as they stand now (plus ``extra``); module-level imports stay current."""
+
+    def __init__(self, extra=()):
+        self._extra = frozenset(extra)
+
+    @classmethod
+    def _from_iterable(cls, it):
+        return frozenset(it)
+
+    def __contains__(self, key):
+        return key in CREDENTIAL_PROVIDERS or key in self._extra
+
+    def __iter__(self):
+        return iter(sorted(set(CREDENTIAL_PROVIDERS) | self._extra))
+
+    def __len__(self):
+        return len(set(CREDENTIAL_PROVIDERS) | self._extra)
+
+
+OAUTH_APP_TOOLKIT_TYPES = _LiveTypes()
+
+
+def oauth_declaration(schema: dict | None) -> dict:
+    """A credential schema's ``metadata.oauth`` block, or {}."""
+    oauth = ((schema or {}).get('metadata') or {}).get('oauth')
+    return oauth if isinstance(oauth, dict) else {}
+
+
+def declare_credential_providers(credential_type: str, schema: dict | None) -> None:
+    """Record the providers a credential schema signs in with; an unknown provider id raises ValueError."""
+    declared = oauth_declaration(schema).get('providers') or []
+    if not isinstance(declared, list) or not all(isinstance(p, str) for p in declared):
+        raise ValueError(f'{credential_type}: metadata.oauth.providers must be a list of provider ids')
+    unknown = [p for p in declared if p not in OAUTH_PROVIDERS]
+    if unknown:
+        raise ValueError(f"{credential_type}: unknown OAuth provider id(s) {', '.join(unknown)}; "
+                         f"known: {', '.join(OAUTH_PROVIDERS)}")
+    merged = tuple(dict.fromkeys([*_BUILT_IN_PROVIDERS.get(credential_type, ()), *declared]))
+    if merged:
+        CREDENTIAL_PROVIDERS[credential_type] = merged
+    else:
+        CREDENTIAL_PROVIDERS.pop(credential_type, None)
+
+
+def forget_credential_providers(credential_type: str) -> None:
+    if credential_type in _BUILT_IN_PROVIDERS:
+        CREDENTIAL_PROVIDERS[credential_type] = _BUILT_IN_PROVIDERS[credential_type]
+    else:
+        CREDENTIAL_PROVIDERS.pop(credential_type, None)
+
+
+def provider_id_of(provider: 'OAuthProvider') -> str:
+    return next(i for i, p in OAUTH_PROVIDERS.items() if p is provider)
+
+
+def provider_credential_types(provider: 'OAuthProvider') -> tuple[str, ...]:
+    """Credential types an app of this provider can serve: built-in ones first, then declared ones."""
+    provider_id = provider_id_of(provider)
+    declared = sorted(t for t, ids in CREDENTIAL_PROVIDERS.items() if provider_id in ids)
+    return tuple(dict.fromkeys([*provider.credential_types, *declared]))
+
+
 # Types that also take a PAT: shareable, and a Default app never replaces their own sign-in
 PAT_CAPABLE_TYPES = frozenset({'jira', 'confluence'})
 # Self-hosted instance_url over http: admin opt-in for test instances only
@@ -348,19 +387,19 @@ class OAuthApp(BaseModel):
             raise ValueError(f'{provider.label} apps have no OAuth discovery endpoint')
         else:
             self.oauth_discovery_endpoint = None
-        unknown = set(self.scopes) - set(provider.credential_types)
+        unknown = set(self.scopes) - set(provider_credential_types(provider))
         if unknown:
             raise ValueError(f"{provider.label} apps have no scopes for: {', '.join(sorted(unknown))}")
         self.scopes = {key: scopes for key, scopes in self.scopes.items() if scopes}
         if self.credential_types is not None:
             types = list(dict.fromkeys(self.credential_types))
-            foreign = set(types) - set(provider.credential_types)
+            foreign = set(types) - set(provider_credential_types(provider))
             if foreign:
                 raise ValueError(f"{provider.label} apps cannot serve: {', '.join(sorted(foreign))}")
             if not types:
                 raise ValueError('Enable at least one credential type for this app')
             # Keep the provider's order
-            self.credential_types = [t for t in provider.credential_types if t in types]
+            self.credential_types = [t for t in provider_credential_types(provider) if t in types]
         return self
 
 
@@ -375,4 +414,4 @@ def serves(app: dict | None, credential_type: str | None) -> bool:
 
 
 def default_credential_types(provider: OAuthProvider) -> tuple[str, ...]:
-    return provider.default_credential_types or provider.credential_types
+    return provider.default_credential_types or provider_credential_types(provider)

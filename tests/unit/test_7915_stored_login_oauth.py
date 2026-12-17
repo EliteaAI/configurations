@@ -43,6 +43,8 @@ def apps(monkeypatch):
         monkeypatch.setitem(sys.modules, spec.name, mod)
         spec.loader.exec_module(mod)
         loaded[name] = mod
+    from fixtures.atlassian_oauth_schemas import register  # pylint: disable=C0415
+    register(loaded['models.pd.oauth_app'])
     return loaded['oauth_apps']
 
 

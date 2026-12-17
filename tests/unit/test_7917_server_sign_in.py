@@ -161,7 +161,7 @@ def check(utils, monkeypatch):
 
     def stored(project_id, user_id, uuid_, type_):
         calls.append((project_id, user_id, uuid_, type_))
-        if uuid_ == 'u-1' and type_ in ('outlook', 'jira'):
+        if uuid_ == 'u-1' and type_ in ('outlook', 'jira', 'confluence'):
             return {**STORED, 'type': type_}
         return None
     monkeypatch.setattr(utils, 'get_stored_login', stored)
@@ -198,9 +198,9 @@ def test_7917_no_reference_or_another_type_gets_nothing(check):
 
 
 def test_7918_a_type_the_platform_does_not_refresh_yet_keeps_its_refresh_token(check):
-    # Jira/Confluence move to the mid-run refresh in #7920/#7921; until then their check redeems the login itself
+    # Confluence moves to the mid-run refresh in #7921; until then its check redeems the login itself
     sent = {'client_id': 'c1', 'client_secret': 's1', 'oauth_discovery_endpoint': 'https://login.microsoftonline.com/t1'}
-    assert check(sent, type_='jira') == 'rt-stored'
+    assert check(sent, type_='confluence') == 'rt-stored'
     assert check.asked == []
 
 
@@ -264,3 +264,17 @@ def test_7917_an_edit_whose_login_is_unchanged_goes_through(utils):
     utils.update_configuration(2, 4, {'data': {'refresh_token': '{{secret.login-A}}', 'api_key': 'k2'}},
                                expected_login_reference='{{secret.login-A}}')
     assert config.data['api_key'] == 'k2'
+
+
+def test_7920_a_jira_check_gets_an_access_token_from_main(check):
+    # Jira is platform-refreshed now: the check never sees the refresh token
+    assert check({'base_url': 'u'}, type_='jira') not in (None, 'rt-stored')
+    assert check.asked[-1]['credential_type'] == 'jira'
+
+
+def test_7920_a_cloud_check_gets_the_cloud_id_of_the_sign_in(check, monkeypatch, utils):
+    # The checked settings come from the browser and carry no cloud_id; the saved sign-in's one is added
+    original = utils.get_stored_login
+    monkeypatch.setattr(utils, 'get_stored_login', lambda *a: {**original(*a), 'cloud_id': 'cid-1'})
+    sent = {'base_url': 'u'}
+    assert check(sent, type_='jira') == 'at-main' and sent['cloud_id'] == 'cid-1'

@@ -248,7 +248,7 @@ def test_7915_a_rotation_that_also_carries_pinned_fields_writes_only_the_token(e
 
 # --- #7918: the Microsoft toolkits and Dataverse no longer refresh in the SDK, so their login stays in Main ---------
 
-@pytest.mark.parametrize('config_type', ['outlook', 'teams', 'sharepoint', 'ms_graph', 'dataverse'])
+@pytest.mark.parametrize('config_type', ['outlook', 'teams', 'sharepoint', 'ms_graph', 'dataverse', 'jira'])
 def test_7918_expansion_drops_the_microsoft_login_secrets(env, monkeypatch, config_type):
     class Cfg:
         type, project_id, uuid, generation, elitea_title = config_type, 3, 'uuid-o', 2, 'mail'
@@ -275,9 +275,9 @@ def test_7918_a_custom_app_with_no_saved_login_keeps_its_secret(env, monkeypatch
     assert payload['saved_login'] is False and payload['client_secret'] == 'cs'
 
 
-@pytest.mark.parametrize('config_type', ['jira', 'confluence'])
+@pytest.mark.parametrize('config_type', ['confluence'])
 def test_7918_types_the_platform_does_not_refresh_yet_keep_their_login(env, monkeypatch, config_type):
-    # #7920/#7921 move these; until then their toolkit refreshes the login itself
+    # #7921 moves Confluence; until then its toolkit refreshes the login itself (Jira moved in #7920)
     class Cfg:
         type, project_id, uuid, generation, elitea_title = config_type, 3, 'uuid-j', 2, 'jira'
         data = {'client_id': 'c', 'refresh_token': 'rt', 'client_secret': 'cs'}
@@ -286,3 +286,30 @@ def test_7918_types_the_platform_does_not_refresh_yet_keep_their_login(env, monk
     monkeypatch.setattr(env.utils, 'apply_oauth_app', lambda *a: None)
     env.utils._merge_configuration(payload, Cfg, public_project_id=1, current_project_id=3, unsecret=True)
     assert payload['refresh_token'] == 'rt' and 'saved_login' not in payload
+
+
+def test_7920_jira_expansion_carries_the_cloud_id_of_its_sign_in(env, monkeypatch):
+    # The Cloud API base needs cloud_id; it lives in meta.login, written by the sign-in only
+    class Cfg:
+        type, project_id, uuid, generation, elitea_title = 'jira', 3, 'uuid-j', 2, 'jira'
+        data = {'base_url': 'https://x.atlassian.net', 'oauth_app_id': 'a', 'refresh_token': 'rt'}
+        meta = {'login': {'cloud_id': 'cid-1', 'account': 'me@x'}}
+    payload = {}
+    monkeypatch.setattr(env.utils, 'resolve_on_use', lambda *a: None)
+    monkeypatch.setattr(env.utils, 'apply_oauth_app', lambda *a: None)
+    env.utils._merge_configuration(payload, Cfg, public_project_id=1, current_project_id=3, unsecret=True)
+    assert payload['cloud_id'] == 'cid-1' and payload['saved_login'] is True
+    assert 'refresh_token' not in payload and 'account' not in payload
+
+
+def test_7920_no_saved_login_no_cloud_id(env, monkeypatch):
+    # A stale meta without a login must not point the toolkit at a Cloud site
+    class Cfg:
+        type, project_id, uuid, generation, elitea_title = 'jira', 3, 'uuid-j', 2, 'jira'
+        data = {'base_url': 'https://x.atlassian.net', 'token': 'pat'}
+        meta = {'login': {'cloud_id': 'cid-1'}}
+    payload = {}
+    monkeypatch.setattr(env.utils, 'resolve_on_use', lambda *a: None)
+    monkeypatch.setattr(env.utils, 'apply_oauth_app', lambda *a: None)
+    env.utils._merge_configuration(payload, Cfg, public_project_id=1, current_project_id=3, unsecret=True)
+    assert 'cloud_id' not in payload and payload['token'] == 'pat'

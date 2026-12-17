@@ -17,7 +17,7 @@ class API(APIBase):
         parameters=[
             {"name": "project_id", "in": "path", "schema": {"type": "integer"},
              "description": "Project identifier."},
-            {"name": "type", "in": "query", "schema": {"type": "string", "enum": list(OAUTH_APP_TOOLKIT_TYPES)},
+            {"name": "type", "in": "query", "schema": {"type": "string"},
              "description": "Credential type the app must support."},
         ],
         available_to_users=True,

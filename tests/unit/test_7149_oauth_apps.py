@@ -44,6 +44,11 @@ def modules(monkeypatch):
         monkeypatch.setitem(sys.modules, spec.name, mod)
         spec.loader.exec_module(mod)
         loaded[name] = mod
+    # Jira/Confluence join the Atlassian providers only through their SDK schemas (#7920)
+    from fixtures.atlassian_oauth_schemas import SCHEMAS, register  # pylint: disable=C0415
+    pd = loaded['models.pd.oauth_app']
+    register(pd)
+    monkeypatch.setattr(loaded['oauth_apps'], '_credential_schema', lambda t: SCHEMAS.get(t, {}))
     # No database in unit tests: the stored app list is set per test with _set_apps
     loaded['oauth_apps']._public_apps_uncached = loaded['oauth_apps']._public_apps
     loaded['oauth_apps'].invalidate_apps_cache()
