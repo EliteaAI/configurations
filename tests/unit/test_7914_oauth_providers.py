@@ -134,15 +134,45 @@ def test_catalog_says_which_providers_support_the_check(modules, monkeypatch):
     assert flags == {'microsoft_entra': True, 'atlassian_cloud': False, 'atlassian_dc': False}
 
 
-def test_provider_scopes_fill_in_when_the_schema_has_none(modules, monkeypatch):
-    monkeypatch.setattr(modules.apps, '_credential_schema', lambda t: {})
+def test_7920_scopes_come_from_the_schema_declaration(modules):
+    # The harness registers the SDK's Jira/Confluence metadata.oauth (fixtures/atlassian_oauth_schemas.py)
     catalog = {p['id']: p for p in modules.apps.oauth_provider_catalog()}
     assert catalog['atlassian_dc']['self_hosted'] is True
-    jira = catalog['atlassian_cloud']['credential_types'][0]
-    assert jira['type'] == 'jira' and 'read:jira-work' in jira['default_scopes']
+    cloud = {t['type']: t for t in catalog['atlassian_cloud']['credential_types']}
+    assert 'read:jira-work' in cloud['jira']['default_scopes']
+    dc = {t['type']: t for t in catalog['atlassian_dc']['credential_types']}
+    assert dc['jira']['default_scopes'] == ['WRITE']
     with pytest.raises(modules.error, match='do not offer'):
         modules.apps.validated_app_data(_values(provider='atlassian_dc', instance_url='https://j.test',
                                                 scopes={'jira': ['read:jira-work']}))
+
+
+def test_7920_no_atlassian_scope_list_is_hardcoded(modules, monkeypatch):
+    # Without the schema's declaration the platform offers no Atlassian scopes at all
+    monkeypatch.setattr(modules.apps, '_credential_schema', lambda t: {})
+    catalog = {p['id']: p for p in modules.apps.oauth_provider_catalog()}
+    assert all(t['options'] is None for t in catalog['atlassian_cloud']['credential_types'])
+    pd = sys.modules['configurations_oauth_app_test.models.pd.oauth_app']
+    assert pd.OAUTH_PROVIDERS['atlassian_cloud'].credential_types == ()
+    assert not hasattr(pd.OAUTH_PROVIDERS['atlassian_cloud'], 'scope_options')
+
+
+def test_7920_an_unknown_provider_id_fails_registration_loudly(modules):
+    pd = sys.modules['configurations_oauth_app_test.models.pd.oauth_app']
+    with pytest.raises(ValueError, match="unknown OAuth provider id.*atlassian_cluod"):
+        pd.declare_credential_providers('jira_typo', {'metadata': {'oauth': {'providers': ['atlassian_cluod']}}})
+    assert 'jira_typo' not in pd.CREDENTIAL_PROVIDERS
+
+
+def test_7920_a_declared_type_joins_and_leaves_with_its_schema(modules):
+    pd = sys.modules['configurations_oauth_app_test.models.pd.oauth_app']
+    pd.declare_credential_providers('newkit', {'metadata': {'oauth': {'providers': ['atlassian_dc']}}})
+    assert 'newkit' in pd.OAUTH_APP_TOOLKIT_TYPES and pd.CREDENTIAL_PROVIDERS['newkit'] == ('atlassian_dc',)
+    pd.forget_credential_providers('newkit')
+    assert 'newkit' not in pd.OAUTH_APP_TOOLKIT_TYPES
+    # Built-in Microsoft types are never dropped by a schema that declares nothing
+    pd.declare_credential_providers('teams', {})
+    assert pd.CREDENTIAL_PROVIDERS['teams'] == ('microsoft_entra',)
 
 
 # PAT credentials stay as they are: shareable, never adopted by a Default app
@@ -232,3 +262,10 @@ def test_consent_and_exchange_use_the_same_scope_rule(modules, monkeypatch):
         app = next(a for a in (CLOUD_APP, DC_APP) if a['provider'] == row['provider'])
         granted = modules.apps.app_scopes(app, 'jira')
         assert [s for s in row['sign_in_scopes'] if s != 'offline_access'] == granted
+
+
+def test_7920_dc_counts_its_unrecognised_token_answer_as_expired(modules):
+    pd = sys.modules['configurations_oauth_app_test.models.pd.oauth_app']
+    dc = pd.OAUTH_PROVIDERS['atlassian_dc']
+    assert 'Access token id not recognized' in dc.expired_errors and 'invalid_grant' in dc.expired_errors
+    assert 'Access token id not recognized' not in pd.OAUTH_PROVIDERS['atlassian_cloud'].expired_errors

@@ -19,9 +19,23 @@ from .oauth_apps import OAUTH_APP_TOOLKIT_TYPES, apply_oauth_app, record_login_c
 from .models.pd.registry import ADMIN_MANAGED_TYPES
 
 # Credentials whose login only Main reads and writes: the refresh token never reaches a browser or a toolkit (#7917)
-SERVER_SAVED_LOGIN_TYPES = frozenset({"mcp_login", "dataverse", *OAUTH_APP_TOOLKIT_TYPES})
+# Live: types declared by SDK schemas (metadata.oauth) join on registration (#7920)
+class _ServerSavedLoginTypes(frozenset):
+    """mcp_login, dataverse and every type an OAuth provider serves right now."""
+
+    def __contains__(self, key):
+        return frozenset.__contains__(self, key) or key in OAUTH_APP_TOOLKIT_TYPES
+
+    def __iter__(self):
+        return iter(sorted({*frozenset.__iter__(self), *OAUTH_APP_TOOLKIT_TYPES}))
+
+    def __sub__(self, other):
+        return frozenset(t for t in self if t not in other)
+
+
+SERVER_SAVED_LOGIN_TYPES = _ServerSavedLoginTypes({"mcp_login", "dataverse"})
 # Main refreshes these mid-run (#7918), so their refresh token and client secret never reach a toolkit
-PLATFORM_REFRESHED_TYPES = frozenset({"dataverse", "outlook", "teams", "sharepoint", "ms_graph"})
+PLATFORM_REFRESHED_TYPES = frozenset({"dataverse", "outlook", "teams", "sharepoint", "ms_graph", "jira"})
 EXPANSION_HIDDEN_LOGIN_TYPES = frozenset({"mcp_login", *PLATFORM_REFRESHED_TYPES})
 # The login part of a credential: written by the sign-in exchange only, never by a credential POST/PUT
 LOGIN_ONLY_FIELDS = ("refresh_token", "account")
@@ -540,6 +554,9 @@ def _merge_configuration(payload: dict, config: Configuration, public_project_id
         payload['saved_login'] = bool(payload.pop('refresh_token', None))
         if payload['saved_login'] or config.type == "mcp_login":   # a Custom app with no saved login still needs it
             payload.pop('client_secret', None)
+        cloud_id = ((getattr(config, 'meta', None) or {}).get(LOGIN_META_KEY) or {}).get('cloud_id') if payload['saved_login'] else None
+        if cloud_id:
+            payload['cloud_id'] = cloud_id   # Atlassian Cloud API base for an OAuth login (#7920)
 
     payload['configuration_uuid'] = str(config.uuid)
     payload['configuration_project_id'] = config.project_id
@@ -807,6 +824,8 @@ def stored_login_for_check(project_id: int, user_id, configuration_uuid, config_
     for key in LOGIN_BOUND_FIELDS:
         if key in sent and key in login and not _same_setting(sent[key], login.get(key)):
             return None
+    if login.get('cloud_id'):
+        sent['cloud_id'] = login['cloud_id']   # the check reaches Atlassian Cloud through api.atlassian.com (#7920)
     if config_type not in PLATFORM_REFRESHED_TYPES:
         return login.get('refresh_token')
     from .local_tools import rpc_manager  # pylint: disable=C0415
@@ -878,6 +897,9 @@ def get_stored_login(project_id: int, user_id, configuration_uuid: str, expected
             return None
         login = {key: data.get(key) for key in STORED_LOGIN_FIELDS}
         login.update(configuration_uuid=str(config.uuid), type=config.type, project_id=config.project_id)
+        cloud_id = ((getattr(config, 'meta', None) or {}).get(LOGIN_META_KEY) or {}).get('cloud_id')
+        if cloud_id:
+            login['cloud_id'] = cloud_id
         oauth = stored_login_oauth(data, config.project_id)
         if oauth:
             login['oauth'] = oauth

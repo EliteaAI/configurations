@@ -22,7 +22,7 @@ from .models.configuration import Configuration
 from .models.pd.oauth_app import (
     CREDENTIAL_PROVIDERS, MICROSOFT_ENTRA, OAUTH_APP_TOOLKIT_TYPES, OAUTH_APP_TYPE,
     OAUTH_PROVIDERS, PAT_CAPABLE_TYPES, OAuthApp, authorize_endpoint, default_credential_types,
-    normalize_instance_url, pinned_token_endpoint, provider_of, serves, token_endpoint,
+    normalize_instance_url, oauth_declaration, provider_credential_types, provider_id_of, pinned_token_endpoint, provider_of, serves, token_endpoint,
 )
 from urllib.parse import urlparse
 
@@ -279,10 +279,12 @@ def scope_catalog(credential_type: str, provider=None) -> dict:
     field = (schema.get('properties') or {}).get('scopes') or {}
     options = field.get('checkbox_options')
     default = field.get('default')
-    if not options and provider is not None and credential_type in provider.scope_options:
-        # The credential has no scope list (PAT-first types): the provider offers one
-        options = provider.scope_options[credential_type]
-        default = provider.scope_defaults.get(credential_type, [])
+    declared = oauth_declaration(schema).get('scopes') or {}
+    per_provider = declared.get(provider_id_of(provider)) if provider is not None else None
+    if not options and isinstance(per_provider, dict):
+        # PAT-first types (Jira, Confluence) declare one scope list per provider in metadata.oauth (#7920)
+        options = per_provider.get('checkbox_options')
+        default = per_provider.get('default', [])
     return {
         'type': credential_type,
         'label': (schema.get('metadata') or {}).get('label') or credential_type,
@@ -290,6 +292,11 @@ def scope_catalog(credential_type: str, provider=None) -> dict:
         'default_scopes': list(default) if isinstance(default, list) else [],
         'description': field.get('description') or '',
     }
+
+
+def _declares_scopes(credential_type: str, provider) -> bool:
+    declared = oauth_declaration(_credential_schema(credential_type)).get('scopes') or {}
+    return isinstance(declared.get(provider_id_of(provider)), dict)
 
 
 def recommended_scopes(credential_type: str | None, provider=None) -> list[str]:
@@ -315,7 +322,7 @@ def oauth_provider_catalog() -> list[dict]:
             'credential_types': [
                 # opt_in: off for new apps and for apps saved without a type list
                 {**scope_catalog(credential_type, provider), 'opt_in': credential_type not in served_by_default}
-                for credential_type in provider.credential_types
+                for credential_type in provider_credential_types(provider)
             ],
         })
     return catalog
@@ -332,10 +339,10 @@ def _checked_scopes(data: dict) -> dict:
     served = data.get('credential_types')
     served = set(served if served is not None else default_credential_types(provider))
     scopes = dict(data.get('scopes') or {})
-    for credential_type in provider.credential_types:
+    for credential_type in provider_credential_types(provider):
         catalog = scope_catalog(credential_type, provider)
         picked = scopes.get(credential_type) or []
-        if not picked and credential_type in provider.scope_options and credential_type in served:
+        if not picked and _declares_scopes(credential_type, provider) and credential_type in served:
             # Provider-supplied lists: an app saved without scopes gets the recommended set
             picked = scopes[credential_type] = list(catalog['default_scopes'])
         if catalog['options'] is None:

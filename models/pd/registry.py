@@ -14,7 +14,10 @@ from .project_chat_config import ProjectChatConfig
 from .project_icon import ProjectIcon
 from .project_skills import ProjectSkillsSettings
 from .service_prompt import ServicePrompt
-from .oauth_app import OAuthApp, OAUTH_APP_SECTION, OAUTH_APP_TYPE
+from .oauth_app import (
+    reset_credential_providers,
+    OAuthApp, OAUTH_APP_SECTION, OAUTH_APP_TYPE, resolve_credential_providers, set_credential_providers, forget_credential_providers,
+)
 from ...local_tools import log
 
 
@@ -118,7 +121,15 @@ def _registry_changed() -> None:
 
 def clear_config_type_registry():
     CONFIG_TYPE_REGISTRY.clear()
+    reset_credential_providers()
     _registry_changed()
+
+
+def _model_schema(model) -> dict | None:
+    try:
+        return model.model_json_schema() if model is not None else None
+    except Exception:  # pylint: disable=W0703
+        return None
 
 
 def register_config_type(type_name: str, section: str, model=None, validation_func=None, config_schema=None,
@@ -138,6 +149,8 @@ def register_config_type(type_name: str, section: str, model=None, validation_fu
     existing = CONFIG_TYPE_REGISTRY.get(type_name)
     if existing and existing.managed_by and existing.managed_by != managed_by:
         raise ValueError(f'Configuration type {type_name} is managed by {existing.managed_by}')
+    # Loud on purpose: a typo in metadata.oauth.providers must not silently hide Sign in (#7920)
+    providers = resolve_credential_providers(type_name, config_schema if config_schema is not None else _model_schema(model))
     try:
         item = ConfigTypeRegistryItem.model_construct(
             type=type_name,
@@ -152,6 +165,8 @@ def register_config_type(type_name: str, section: str, model=None, validation_fu
         item = ConfigTypeRegistryItem.model_validate(item.model_dump(exclude_unset=True))
         log.info(f'Registering config: {item}')
         CONFIG_TYPE_REGISTRY[type_name] = item
+        # Only after a successful registration, so a failed replacement keeps the old providers
+        set_credential_providers(type_name, providers)
         _registry_changed()
     except:
         log.error(format_exc())
@@ -167,6 +182,7 @@ def unregister_config_type(type_name: str, owner: str | None = None) -> bool:
         raise ValueError(f'Configuration type {type_name} is managed by {existing.managed_by}')
     removed = CONFIG_TYPE_REGISTRY.pop(type_name, None) is not None
     if removed:
+        forget_credential_providers(type_name)
         _registry_changed()
     return removed
 

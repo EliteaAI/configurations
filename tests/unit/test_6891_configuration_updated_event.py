@@ -78,7 +78,11 @@ def utils():
     for module in stubs.values():
         sys.modules[module.__name__] = module
     _load('exceptions')
-    yield _load('utils')
+    loaded = _load('utils')
+    # Jira/Confluence are OAuth types only once their SDK schemas register (#7920)
+    from fixtures.atlassian_oauth_schemas import register  # pylint: disable=C0415
+    register(sys.modules[f'{PACKAGE}.models.pd.oauth_app'])
+    yield loaded
     for name in [m for m in sys.modules if m.startswith(PACKAGE)]:
         del sys.modules[name]
 
