@@ -194,3 +194,41 @@ def test_entra_unchanged(modules):
     data = modules.apps.validated_app_data(_values())
     assert data['provider'] == 'microsoft_entra' and data['instance_url'] is None
     assert modules.apps.token_endpoint(APP) == 'https://login.microsoftonline.com/contoso/oauth2/v2.0/token'
+
+
+# #7919: the credential form opens the consent page from the app row; Main still exchanges the code
+def test_app_rows_carry_the_sign_in_target(modules, monkeypatch):
+    _set_apps(modules, monkeypatch, DC_APP, CLOUD_APP)
+    rows = {r['provider']: r for r in modules.apps.list_available_apps(1, 'jira')}
+    dc, cloud = rows['atlassian_dc'], rows['atlassian_cloud']
+    assert dc['authorize_endpoint'] == 'https://jira.corp.test/jira/rest/oauth2/latest/authorize'
+    assert dc['token_endpoint'] == 'https://jira.corp.test/jira/rest/oauth2/latest/token'
+    assert dc['sign_in_scopes'] == ['WRITE'] and dc['authorize_params'] == {}
+    assert cloud['authorize_endpoint'] == 'https://auth.atlassian.com/authorize'
+    assert cloud['authorize_params'] == {'audience': 'api.atlassian.com', 'prompt': 'consent'}
+    assert cloud['sign_in_scopes'][-1] == 'offline_access'
+    assert cloud['pkce'] is False and dc['pkce'] is True
+    assert 'read:jira-work' in cloud['sign_in_scopes']
+    assert all('client_secret' not in r for r in rows.values())
+
+
+def test_cloud_without_auto_refresh_asks_no_offline_access(modules, monkeypatch):
+    _set_apps(modules, monkeypatch, {**CLOUD_APP, 'auto_refresh_token': False})
+    [row] = modules.apps.list_available_apps(1, 'jira')
+    assert 'offline_access' not in row['sign_in_scopes']
+
+
+
+def test_app_row_with_a_broken_instance_url_has_no_sign_in_target(modules, monkeypatch):
+    _set_apps(modules, monkeypatch, {**DC_APP, 'instance_url': 'http://jira.corp.test'})
+    rows = modules.apps.list_available_apps(1, 'jira')
+    assert all('authorize_endpoint' not in r for r in rows)
+
+
+
+def test_consent_and_exchange_use_the_same_scope_rule(modules, monkeypatch):
+    _set_apps(modules, monkeypatch, CLOUD_APP, DC_APP)
+    for row in modules.apps.list_available_apps(1, 'jira'):
+        app = next(a for a in (CLOUD_APP, DC_APP) if a['provider'] == row['provider'])
+        granted = modules.apps.app_scopes(app, 'jira')
+        assert [s for s in row['sign_in_scopes'] if s != 'offline_access'] == granted

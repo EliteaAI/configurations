@@ -115,6 +115,13 @@ class OAuthProvider:
     group: str = ''
     # False: nothing can be verified before sign-in, so a successful sign-in is the check
     supports_check_connection: bool = False
+    # Extra query parameters of the browser's authorize request, and the scope that yields a refresh token
+    authorize_params: dict = field(default_factory=dict)
+    refresh_scope: str = ''
+    # Cloud's authorize rejected PKCE parameters (2026-12-07); the secret stays in Main either way
+    supports_pkce: bool = True
+    # Hook that reads the signed-in account's display name when the token response carries none
+    account_lookup: str | None = None
 
     @property
     def uses_discovery_endpoint(self) -> bool:
@@ -146,6 +153,10 @@ OAUTH_PROVIDERS: dict[str, OAuthProvider] = {
         authorize_path='https://auth.atlassian.com/authorize',
         rotates_refresh_token=True,
         post_login='atlassian_accessible_resources',
+        authorize_params={'audience': 'api.atlassian.com', 'prompt': 'consent'},
+        refresh_scope='offline_access',
+        supports_pkce=False,
+        account_lookup='atlassian_cloud_me',
         scope_options=_ATLASSIAN_CLOUD_SCOPES,
         scope_defaults=_ATLASSIAN_CLOUD_DEFAULTS,
         group='Atlassian',
@@ -160,6 +171,7 @@ OAUTH_PROVIDERS: dict[str, OAuthProvider] = {
         authorize_path='/rest/oauth2/latest/authorize',
         rotates_refresh_token=True,
         self_hosted=True,
+        account_lookup='atlassian_dc_myself',
         instance_url_hint='https://jira.example.com (base URL of the Jira or Confluence instance)',
         scope_options={'jira': _ATLASSIAN_DC_OPTIONS, 'confluence': _ATLASSIAN_DC_OPTIONS},
         scope_defaults={'jira': ['WRITE'], 'confluence': ['WRITE']},

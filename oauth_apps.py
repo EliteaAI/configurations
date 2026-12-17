@@ -177,6 +177,20 @@ def resolve_oauth_app(app_id, project_id: int | None, toolkit_type: str | None, 
     return resolved
 
 
+def app_scopes(app: dict, credential_type: str | None) -> list[str]:
+    """The scopes an app grants a credential type: the admin's list, else the type's defaults."""
+    return list(((app.get('scopes') or {}).get(credential_type) if credential_type else None)
+                or recommended_scopes(credential_type, provider_of(app)))
+
+
+def consent_scopes(app: dict, credential_type: str | None) -> list[str]:
+    """Scopes the consent page asks for: app_scopes plus the provider's refresh scope while refresh is on."""
+    wanted, provider = app_scopes(app, credential_type), provider_of(app)
+    if provider.refresh_scope and app.get('auto_refresh_token', True) and provider.refresh_scope not in wanted:
+        wanted.append(provider.refresh_scope)
+    return wanted
+
+
 def resolve_app_client(app_id, project_id: int | None, credential_type: str | None) -> dict:
     """Client ID, secret and token endpoint for the OAuth proxy; the secret may go to that endpoint only.
 
@@ -205,8 +219,10 @@ def resolve_app_client(app_id, project_id: int | None, credential_type: str | No
         'rotates_refresh_token': provider.rotates_refresh_token,
         'expired_errors': list(provider.expired_errors),
         'post_login': provider.post_login,
+        'account_lookup': provider.account_lookup,
+        'instance_url': data.get('instance_url'),
         # The admin's scopes, never the caller's: the platform's client is used only for these
-        'scopes': resolved.get('scopes') or recommended_scopes(credential_type, provider),
+        'scopes': app_scopes(data, credential_type),
         # Auto refresh token: offline_access is asked for only while it is on (#7415)
         'auto_refresh_token': resolved.get('auto_refresh_token', True),
     }
@@ -612,6 +628,19 @@ def _usable_apps(project_id: int, toolkit_type: str | None) -> list[dict]:
     return _active_tier(usable, project_id)
 
 
+def _sign_in_view(app: dict, toolkit_type: str) -> dict:
+    """What the browser needs to open the provider's consent page (#7919); the code is exchanged in Main."""
+    provider = provider_of(app)
+    try:
+        authorize, token = authorize_endpoint(app), pinned_token_endpoint(app)
+    except ValueError:
+        return {}
+    wanted = consent_scopes(app, toolkit_type)
+    return {'authorize_endpoint': authorize, 'token_endpoint': token,
+            'authorize_params': dict(provider.authorize_params), 'sign_in_scopes': wanted,
+            'pkce': provider.supports_pkce, 'provider_label': provider.label}
+
+
 def list_available_apps(project_id: int, toolkit_type: str | None = None) -> list[dict]:
     """Apps of the active tier a project member may pick (credential type's provider), without secrets.
 
@@ -632,6 +661,7 @@ def list_available_apps(project_id: int, toolkit_type: str | None = None) -> lis
             'is_default': bool(app.get('is_default')),
             'scopes': scopes.get(toolkit_type, []) if toolkit_type else scopes,
             'auto_refresh_token': app.get('auto_refresh_token', True),
+            **(_sign_in_view(app, toolkit_type) if toolkit_type in PAT_CAPABLE_TYPES else {}),
         })
     if toolkit_type in PAT_CAPABLE_TYPES:
         return result  # Cloud and Data Center apps serve different sites: the user picks the matching one
