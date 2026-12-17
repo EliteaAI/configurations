@@ -16,7 +16,7 @@ from .project_skills import ProjectSkillsSettings
 from .service_prompt import ServicePrompt
 from .oauth_app import (
     reset_credential_providers,
-    OAuthApp, OAUTH_APP_SECTION, OAUTH_APP_TYPE, declare_credential_providers, forget_credential_providers,
+    OAuthApp, OAUTH_APP_SECTION, OAUTH_APP_TYPE, resolve_credential_providers, set_credential_providers, forget_credential_providers,
 )
 from ...local_tools import log
 
@@ -150,7 +150,7 @@ def register_config_type(type_name: str, section: str, model=None, validation_fu
     if existing and existing.managed_by and existing.managed_by != managed_by:
         raise ValueError(f'Configuration type {type_name} is managed by {existing.managed_by}')
     # Loud on purpose: a typo in metadata.oauth.providers must not silently hide Sign in (#7920)
-    declare_credential_providers(type_name, config_schema if config_schema is not None else _model_schema(model))
+    providers = resolve_credential_providers(type_name, config_schema if config_schema is not None else _model_schema(model))
     try:
         item = ConfigTypeRegistryItem.model_construct(
             type=type_name,
@@ -165,6 +165,8 @@ def register_config_type(type_name: str, section: str, model=None, validation_fu
         item = ConfigTypeRegistryItem.model_validate(item.model_dump(exclude_unset=True))
         log.info(f'Registering config: {item}')
         CONFIG_TYPE_REGISTRY[type_name] = item
+        # Only after a successful registration, so a failed replacement keeps the old providers
+        set_credential_providers(type_name, providers)
         _registry_changed()
     except:
         log.error(format_exc())

@@ -149,3 +149,19 @@ def test_7920_register_adds_the_declared_providers(monkeypatch):
     assert pd.CREDENTIAL_PROVIDERS["jira"] == ("atlassian_cloud", "atlassian_dc")
     registry.unregister_config_type("jira")
     assert "jira" not in pd.CREDENTIAL_PROVIDERS
+
+
+def test_7920_failed_replacement_keeps_the_old_providers(monkeypatch):
+    # PR review: a replacement that fails validation must not change the provider map
+    registry = _load_registry(monkeypatch)
+    pd = sys.modules["configurations.models.pd.oauth_app"]
+    old = {"title": "Jira", "metadata": {"oauth": {"providers": ["atlassian_cloud", "atlassian_dc"]}}}
+    registry.register_config_type("jira", "credentials", validation_func="v", config_schema=old)
+    new = {"title": "Jira", "metadata": {"oauth": {"providers": ["atlassian_dc"]}}}
+
+    def boom(*a, **k):
+        raise ValueError("invalid item")
+    monkeypatch.setattr(registry.ConfigTypeRegistryItem, "model_validate", boom)
+    registry.register_config_type("jira", "credentials", validation_func="v", config_schema=new, replace=True)
+    assert pd.CREDENTIAL_PROVIDERS["jira"] == ("atlassian_cloud", "atlassian_dc")
+    registry.unregister_config_type("jira")

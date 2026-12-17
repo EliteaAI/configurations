@@ -190,8 +190,8 @@ def oauth_declaration(schema: dict | None) -> dict:
     return oauth if isinstance(oauth, dict) else {}
 
 
-def declare_credential_providers(credential_type: str, schema: dict | None) -> None:
-    """Record the providers a credential schema signs in with; an unknown provider id raises ValueError."""
+def resolve_credential_providers(credential_type: str, schema: dict | None) -> tuple[str, ...]:
+    """Providers a credential schema signs in with; an unknown provider id raises ValueError."""
     declared = oauth_declaration(schema).get('providers') or []
     if not isinstance(declared, list) or not all(isinstance(p, str) for p in declared):
         raise ValueError(f'{credential_type}: metadata.oauth.providers must be a list of provider ids')
@@ -199,11 +199,18 @@ def declare_credential_providers(credential_type: str, schema: dict | None) -> N
     if unknown:
         raise ValueError(f"{credential_type}: unknown OAuth provider id(s) {', '.join(unknown)}; "
                          f"known: {', '.join(OAUTH_PROVIDERS)}")
-    merged = tuple(dict.fromkeys([*_BUILT_IN_PROVIDERS.get(credential_type, ()), *declared]))
+    return tuple(dict.fromkeys([*_BUILT_IN_PROVIDERS.get(credential_type, ()), *declared]))
+
+
+def set_credential_providers(credential_type: str, merged: tuple[str, ...]) -> None:
     if merged:
         CREDENTIAL_PROVIDERS[credential_type] = merged
     else:
         CREDENTIAL_PROVIDERS.pop(credential_type, None)
+
+
+def declare_credential_providers(credential_type: str, schema: dict | None) -> None:
+    set_credential_providers(credential_type, resolve_credential_providers(credential_type, schema))
 
 
 def forget_credential_providers(credential_type: str) -> None:
