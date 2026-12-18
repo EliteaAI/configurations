@@ -30,8 +30,10 @@ NEW_PIPELINE_KEYS = (
     "pipeline_authoring_reference",
 )
 
-GENERATE_SLOTS = {"toolkits", "mcp", "agents", "pipelines", "skills"}
-EDIT_SLOTS = {"current_config", "toolkits", "mcp", "agents", "pipelines", "skills"}
+GENERATE_SLOTS = {"toolkits", "mcp", "agents", "pipelines", "skills", "max_conversation_starters"}
+EDIT_SLOTS = {
+    "current_config", "toolkits", "mcp", "agents", "pipelines", "skills", "max_conversation_starters",
+}
 CONFIGURE_NODE_SLOTS = {"node_type", "state_variables", "available_nodes"}
 
 GENERATE_SAMPLE = {
@@ -40,6 +42,7 @@ GENERATE_SAMPLE = {
     "agents": "none",
     "pipelines": "none",
     "skills": "none",
+    "max_conversation_starters": 4,
 }
 EDIT_SAMPLE = {**GENERATE_SAMPLE, "current_config": "name: old-pipe\npipeline_yaml: ..."}
 CONFIGURE_SAMPLE = {
@@ -149,7 +152,7 @@ class TestGeneratePipelineDraftSlots:
     def test_filled_text_contains_slot_values(self, prompt):
         filled = prompt.format(**GENERATE_SAMPLE)
         for value in GENERATE_SAMPLE.values():
-            assert value in filled
+            assert str(value) in filled
 
     def test_transition_end_rule_present(self, prompt):
         assert "transition: END" in prompt
@@ -212,7 +215,7 @@ class TestConfigureNodeWithAiSlots:
     def test_filled_text_contains_slot_values(self, prompt):
         filled = prompt.format(**CONFIGURE_SAMPLE)
         for value in CONFIGURE_SAMPLE.values():
-            assert value in filled
+            assert str(value) in filled
 
 
 # ---------------------------------------------------------------------------
@@ -271,6 +274,17 @@ class TestPipelinePromptPastDefaults:
                     f"{key}: current default must not equal a past version "
                     f"(would cause migration to report it as 'up_to_date' for wrong reasons)"
                 )
+
+    def test_previous_pipeline_drafts_are_kept_for_migration(self, mods, past):
+        """EL-7985: the texts without welcome_message / conversation_starters stay migratable."""
+        for key in ("generate_pipeline_draft", "edit_pipeline_draft"):
+            current = mods.defaults.SERVICE_PROMPT_DEFAULTS[key]
+            assert "conversation_starters" in current
+            assert "welcome_message" in current
+            frozen = past[key][-1]
+            assert "conversation_starters" not in frozen
+            assert "welcome_message" not in frozen
+            assert frozen.strip() != current.strip()
 
     def test_configure_node_not_in_past_defaults(self, past):
         """configure_node_with_ai has no past versions — it is new in EL-7323."""
