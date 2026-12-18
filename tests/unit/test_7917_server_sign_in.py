@@ -203,6 +203,20 @@ def test_7921_a_confluence_check_gets_an_access_token_from_main(check):
     assert check.asked[-1]['credential_type'] == 'confluence'
 
 
+def test_7921_the_saved_login_carries_its_instance_and_app(utils):
+    # Copilot review: without these the bound-field check below never sees an edited instance or app
+    assert {'base_url', 'oauth_app_id'} <= set(utils.STORED_LOGIN_FIELDS)
+
+
+@pytest.mark.parametrize('type_', ['jira', 'confluence'])
+@pytest.mark.parametrize('edit', [{'base_url': 'https://other.corp.test'}, {'oauth_app_id': 'app-other'}])
+def test_7921_an_edited_instance_or_app_is_never_tested_with_the_old_login(utils, monkeypatch, type_, edit):
+    saved = {'type': type_, 'refresh_token': 'rt', 'base_url': 'https://jira.corp.test', 'oauth_app_id': 'app-dc'}
+    monkeypatch.setattr(utils, 'get_stored_login', lambda *a: saved)
+    sent = {'base_url': 'https://jira.corp.test', 'oauth_app_id': 'app-dc', **edit}
+    assert utils.stored_login_for_check(3, 7, 'u-1', type_, sent) is None
+
+
 def test_7917_a_caller_sent_refresh_token_is_not_replaced(check):
     assert check({'client_id': 'c1', 'refresh_token': 'planted'}) is None
 
