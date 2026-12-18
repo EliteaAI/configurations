@@ -35,7 +35,7 @@ class _ServerSavedLoginTypes(frozenset):
 
 SERVER_SAVED_LOGIN_TYPES = _ServerSavedLoginTypes({"mcp_login", "dataverse"})
 # Main refreshes these mid-run (#7918), so their refresh token and client secret never reach a toolkit
-PLATFORM_REFRESHED_TYPES = frozenset({"dataverse", "outlook", "teams", "sharepoint", "ms_graph", "jira"})
+PLATFORM_REFRESHED_TYPES = frozenset({"dataverse", "outlook", "teams", "sharepoint", "ms_graph", "jira", "confluence"})
 EXPANSION_HIDDEN_LOGIN_TYPES = frozenset({"mcp_login", *PLATFORM_REFRESHED_TYPES})
 # The login part of a credential: written by the sign-in exchange only, never by a credential POST/PUT
 LOGIN_ONLY_FIELDS = ("refresh_token", "account")

@@ -197,11 +197,10 @@ def test_7917_no_reference_or_another_type_gets_nothing(check):
     assert check({'client_id': 'c1'}, type_='mcp_login') is None
 
 
-def test_7918_a_type_the_platform_does_not_refresh_yet_keeps_its_refresh_token(check):
-    # Confluence moves to the mid-run refresh in #7921; until then its check redeems the login itself
-    sent = {'client_id': 'c1', 'client_secret': 's1', 'oauth_discovery_endpoint': 'https://login.microsoftonline.com/t1'}
-    assert check(sent, type_='confluence') == 'rt-stored'
-    assert check.asked == []
+def test_7921_a_confluence_check_gets_an_access_token_from_main(check):
+    # Confluence moved to the mid-run refresh in #7921: Main redeems the login, the check never sees the refresh token
+    assert check({'base_url': 'u'}, type_='confluence') == 'at-main'
+    assert check.asked[-1]['credential_type'] == 'confluence'
 
 
 def test_7917_a_caller_sent_refresh_token_is_not_replaced(check):
