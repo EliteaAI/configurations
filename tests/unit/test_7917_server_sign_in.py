@@ -197,11 +197,24 @@ def test_7917_no_reference_or_another_type_gets_nothing(check):
     assert check({'client_id': 'c1'}, type_='mcp_login') is None
 
 
-def test_7918_a_type_the_platform_does_not_refresh_yet_keeps_its_refresh_token(check):
-    # Confluence moves to the mid-run refresh in #7921; until then its check redeems the login itself
-    sent = {'client_id': 'c1', 'client_secret': 's1', 'oauth_discovery_endpoint': 'https://login.microsoftonline.com/t1'}
-    assert check(sent, type_='confluence') == 'rt-stored'
-    assert check.asked == []
+def test_7921_a_confluence_check_gets_an_access_token_from_main(check):
+    # Confluence moved to the mid-run refresh in #7921: Main redeems the login, the check never sees the refresh token
+    assert check({'base_url': 'u'}, type_='confluence') == 'at-main'
+    assert check.asked[-1]['credential_type'] == 'confluence'
+
+
+def test_7921_the_saved_login_carries_its_instance_and_app(utils):
+    # Copilot review: without these the bound-field check below never sees an edited instance or app
+    assert {'base_url', 'oauth_app_id'} <= set(utils.STORED_LOGIN_FIELDS)
+
+
+@pytest.mark.parametrize('type_', ['jira', 'confluence'])
+@pytest.mark.parametrize('edit', [{'base_url': 'https://other.corp.test'}, {'oauth_app_id': 'app-other'}])
+def test_7921_an_edited_instance_or_app_is_never_tested_with_the_old_login(utils, monkeypatch, type_, edit):
+    saved = {'type': type_, 'refresh_token': 'rt', 'base_url': 'https://jira.corp.test', 'oauth_app_id': 'app-dc'}
+    monkeypatch.setattr(utils, 'get_stored_login', lambda *a: saved)
+    sent = {'base_url': 'https://jira.corp.test', 'oauth_app_id': 'app-dc', **edit}
+    assert utils.stored_login_for_check(3, 7, 'u-1', type_, sent) is None
 
 
 def test_7917_a_caller_sent_refresh_token_is_not_replaced(check):

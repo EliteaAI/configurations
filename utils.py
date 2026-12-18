@@ -35,7 +35,7 @@ class _ServerSavedLoginTypes(frozenset):
 
 SERVER_SAVED_LOGIN_TYPES = _ServerSavedLoginTypes({"mcp_login", "dataverse"})
 # Main refreshes these mid-run (#7918), so their refresh token and client secret never reach a toolkit
-PLATFORM_REFRESHED_TYPES = frozenset({"dataverse", "outlook", "teams", "sharepoint", "ms_graph", "jira"})
+PLATFORM_REFRESHED_TYPES = frozenset({"dataverse", "outlook", "teams", "sharepoint", "ms_graph", "jira", "confluence"})
 EXPANSION_HIDDEN_LOGIN_TYPES = frozenset({"mcp_login", *PLATFORM_REFRESHED_TYPES})
 # The login part of a credential: written by the sign-in exchange only, never by a credential POST/PUT
 LOGIN_ONLY_FIELDS = ("refresh_token", "account")
@@ -685,7 +685,8 @@ def expand_configuration(payload: dict, current_project_id: int, user_id: int = 
             expand_configuration(payload[k], current_project_id=current_project_id, user_id=user_id, unsecret=unsecret, already_done=already_done)
 
 STORED_LOGIN_FIELDS = ("refresh_token", "client_id", "client_secret", "oauth_discovery_endpoint",
-                       "scopes", "url", "tenant_id", "token_endpoint", "resource", "used_dcr", "account")
+                       "scopes", "url", "tenant_id", "token_endpoint", "resource", "used_dcr", "account",
+                       "base_url", "oauth_app_id")
 # Fields a server-side login save may write; everything else on the credential is left as the user set it
 SAVABLE_LOGIN_FIELDS = frozenset({"refresh_token", "client_id", "client_secret", "token_endpoint", "resource",
                                   "used_dcr", "account", "scopes"})

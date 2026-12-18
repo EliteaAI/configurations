@@ -275,17 +275,18 @@ def test_7918_a_custom_app_with_no_saved_login_keeps_its_secret(env, monkeypatch
     assert payload['saved_login'] is False and payload['client_secret'] == 'cs'
 
 
-@pytest.mark.parametrize('config_type', ['confluence'])
-def test_7918_types_the_platform_does_not_refresh_yet_keep_their_login(env, monkeypatch, config_type):
-    # #7921 moves Confluence; until then its toolkit refreshes the login itself (Jira moved in #7920)
+def test_7921_confluence_expansion_hides_its_login(env, monkeypatch):
+    # Confluence joined the platform-refreshed types in #7921: the run sees saved_login and cloud_id, never the token
     class Cfg:
-        type, project_id, uuid, generation, elitea_title = config_type, 3, 'uuid-j', 2, 'jira'
-        data = {'client_id': 'c', 'refresh_token': 'rt', 'client_secret': 'cs'}
+        type, project_id, uuid, generation, elitea_title = 'confluence', 3, 'uuid-c', 2, 'wiki'
+        data = {'base_url': 'https://x.atlassian.net', 'oauth_app_id': 'a', 'refresh_token': 'rt', 'client_secret': 'cs'}
+        meta = {'login': {'cloud_id': 'cid-1', 'account': 'me@x'}}
     payload = {}
     monkeypatch.setattr(env.utils, 'resolve_on_use', lambda *a: None)
     monkeypatch.setattr(env.utils, 'apply_oauth_app', lambda *a: None)
     env.utils._merge_configuration(payload, Cfg, public_project_id=1, current_project_id=3, unsecret=True)
-    assert payload['refresh_token'] == 'rt' and 'saved_login' not in payload
+    assert payload['saved_login'] is True and payload['cloud_id'] == 'cid-1'
+    assert 'refresh_token' not in payload and 'client_secret' not in payload
 
 
 def test_7920_jira_expansion_carries_the_cloud_id_of_its_sign_in(env, monkeypatch):
