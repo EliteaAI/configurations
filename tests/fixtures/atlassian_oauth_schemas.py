@@ -27,6 +27,12 @@ SCHEMAS = {
                                          'search:confluence', 'write:confluence-content', 'read:confluence-user'],
                           ['read:confluence-content.all', 'read:confluence-space.summary', 'search:confluence',
                            'write:confluence-content']),
+    # #7923 (D12): mirrors elitea_sdk/configurations/github.py; OAuth Apps pick scopes, GitHub Apps take none
+    'github': {'metadata': {'label': 'GitHub', 'oauth': {
+        'providers': ['github', 'github_enterprise', 'github_app', 'github_enterprise_app'],
+        'scopes': {p: {'checkbox_options': [_option(o) for o in ('repo', 'read:org', 'read:user', 'workflow')],
+                       'default': ['repo', 'read:org', 'read:user']} for p in ('github', 'github_enterprise')},
+        'login_fields': ['account']}}, 'properties': {}},
 }
 
 

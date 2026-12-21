@@ -20,7 +20,7 @@ from .exceptions import ConfigurationError, handle_validation_error
 from .local_tools import db, event_manager, log, purge_secrets, VaultClient
 from .models.configuration import Configuration
 from .models.pd.oauth_app import (
-    CREDENTIAL_PROVIDERS, MICROSOFT_ENTRA, OAUTH_APP_TOOLKIT_TYPES, OAUTH_APP_TYPE,
+    CREDENTIAL_PROVIDERS, GITHUB, GITHUB_APP, GITHUB_PROVIDERS, MICROSOFT_ENTRA, OAUTH_APP_TOOLKIT_TYPES, OAUTH_APP_TYPE,
     OAUTH_PROVIDERS, PAT_CAPABLE_TYPES, OAuthApp, authorize_endpoint, default_credential_types,
     normalize_instance_url, oauth_declaration, provider_credential_types, provider_id_of, pinned_token_endpoint, provider_of, serves, token_endpoint,
 )
@@ -217,6 +217,7 @@ def resolve_app_client(app_id, project_id: int | None, credential_type: str | No
         'token_endpoint': endpoint,
         'authorize_endpoint': authorize_endpoint(data),
         'rotates_refresh_token': provider.rotates_refresh_token,
+        'refresh_optional': provider.refresh_optional,
         'expired_errors': list(provider.expired_errors),
         'post_login': provider.post_login,
         'account_lookup': provider.account_lookup,
@@ -319,6 +320,9 @@ def oauth_provider_catalog() -> list[dict]:
             'self_hosted': provider.self_hosted,
             'instance_url_hint': provider.instance_url_hint,
             'supports_check_connection': provider.supports_check_connection,
+            'uses_scopes': provider.uses_scopes,
+            'refresh_scope': provider.refresh_scope,
+            'refresh_optional': provider.refresh_optional,
             'credential_types': [
                 # opt_in: off for new apps and for apps saved without a type list
                 {**scope_catalog(credential_type, provider), 'opt_in': credential_type not in served_by_default}
@@ -339,6 +343,8 @@ def _checked_scopes(data: dict) -> dict:
     served = data.get('credential_types')
     served = set(served if served is not None else default_credential_types(provider))
     scopes = dict(data.get('scopes') or {})
+    if not provider.uses_scopes:
+        return {}  # the app registration grants access (GitHub Apps); a typed scope is never sent
     for credential_type in provider_credential_types(provider):
         catalog = scope_catalog(credential_type, provider)
         picked = scopes.get(credential_type) or []
@@ -540,8 +546,15 @@ def strip_app_client_fields(config_type: str | None, data: dict | None, project_
     _check_instance_match(config.data or {}, data)
 
 
+# Fixed API host of a provider whose token the credential's base_url receives (#7923)
+FIXED_API_BASE = {GITHUB: 'https://api.github.com', GITHUB_APP: 'https://api.github.com'}
+
+
 def _check_instance_match(app: dict, data: dict) -> None:
     """A Data Center app signs in at its own instance: the credential must point at that instance."""
+    fixed = FIXED_API_BASE.get(app.get('provider'))
+    if fixed and (data.get('base_url') or fixed).strip().rstrip('/').lower() != fixed:
+        raise ConfigurationError('base_url', f"The selected app signs in at github.com; the base URL must be {fixed}")
     if not provider_of(app).self_hosted or not data.get('base_url'):
         return
     try:
@@ -645,7 +658,7 @@ def _sign_in_view(app: dict, toolkit_type: str) -> dict:
     wanted = consent_scopes(app, toolkit_type)
     return {'authorize_endpoint': authorize, 'token_endpoint': token,
             'authorize_params': dict(provider.authorize_params), 'sign_in_scopes': wanted,
-            'pkce': provider.supports_pkce, 'provider_label': provider.label}
+            'pkce': provider.supports_pkce, 'provider_label': provider.label, 'uses_scopes': provider.uses_scopes}
 
 
 def list_available_apps(project_id: int, toolkit_type: str | None = None) -> list[dict]:
@@ -738,7 +751,28 @@ def _check_entra_connection(data: dict) -> dict:
     return {'success': False, 'message': (body.get('error_description') or 'Unexpected response').split('\r\n')[0][:300]}
 
 
-_CONNECTION_CHECKS = {MICROSOFT_ENTRA: _check_entra_connection}
+def _check_github_connection(data: dict) -> dict:
+    """A dummy code with the app's client: GitHub names a wrong secret before it looks at the code."""
+    import requests
+    secret = VaultClient(get_public_project_id()).unsecret(data.get('client_secret'))
+    try:
+        response = requests.post(token_endpoint(data), timeout=15, headers={'Accept': 'application/json'},
+                                 allow_redirects=False, data={'client_id': data.get('client_id'),
+                                                              'client_secret': secret, 'code': 'elitea-check'})
+        body = response.json()
+    except Exception as e:  # pylint: disable=W0703
+        log.warning(f'GitHub app check failed: {type(e).__name__}')
+        return {'success': False, 'message': 'GitHub could not be reached'}
+    error = body.get('error') if isinstance(body, dict) else None
+    if error == 'bad_verification_code':
+        return {'success': True, 'message': 'The client ID and secret are valid'}
+    if error == 'incorrect_client_credentials':
+        return {'success': False, 'message': 'GitHub refused the client ID or secret'}
+    return {'success': False, 'message': f"Unexpected answer from GitHub ({error or response.status_code})"}
+
+
+_CONNECTION_CHECKS = {MICROSOFT_ENTRA: _check_entra_connection,
+                      **{provider_id: _check_github_connection for provider_id in GITHUB_PROVIDERS}}
 
 
 def admin_view(config: Configuration | dict) -> dict:
