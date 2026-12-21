@@ -131,7 +131,8 @@ def test_atlassian_has_no_connection_check(modules, monkeypatch, app):
 def test_catalog_says_which_providers_support_the_check(modules, monkeypatch):
     monkeypatch.setattr(modules.apps, '_credential_schema', lambda t: {})
     flags = {p['id']: p['supports_check_connection'] for p in modules.apps.oauth_provider_catalog()}
-    assert flags == {'microsoft_entra': True, 'atlassian_cloud': False, 'atlassian_dc': False}
+    assert flags == {'microsoft_entra': True, 'atlassian_cloud': False, 'atlassian_dc': False,
+                     'github': True, 'github_enterprise': True, 'github_app': True, 'github_enterprise_app': True}
 
 
 def test_7920_scopes_come_from_the_schema_declaration(modules):

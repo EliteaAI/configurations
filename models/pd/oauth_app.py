@@ -18,11 +18,19 @@ OAUTH_APP_SECTION = 'oauth_apps'
 MICROSOFT_ENTRA = 'microsoft_entra'
 ATLASSIAN_CLOUD = 'atlassian_cloud'
 ATLASSIAN_DC = 'atlassian_dc'
+GITHUB = 'github'
+GITHUB_ENTERPRISE = 'github_enterprise'
+GITHUB_APP = 'github_app'
+GITHUB_ENTERPRISE_APP = 'github_enterprise_app'
+GITHUB_PROVIDERS = frozenset({GITHUB, GITHUB_ENTERPRISE, GITHUB_APP, GITHUB_ENTERPRISE_APP})
 
-ProviderId = Literal['microsoft_entra', 'atlassian_cloud', 'atlassian_dc']
+ProviderId = Literal['microsoft_entra', 'atlassian_cloud', 'atlassian_dc', 'github', 'github_enterprise',
+                     'github_app', 'github_enterprise_app']
 
 # Token endpoint errors that mean the stored login is gone and the user must sign in again
 BASE_EXPIRED_ERRORS = ('invalid_grant', 'invalid_client', 'unauthorized_client')
+# GitHub refuses a revoked refresh token or a wrong secret with HTTP 200 and these codes (#7859)
+GITHUB_EXPIRED_ERRORS = (*BASE_EXPIRED_ERRORS, 'bad_refresh_token', 'incorrect_client_credentials')
 
 
 GRAPH_RESOURCE_PREFIX = 'https://graph.microsoft.com/'
@@ -92,11 +100,31 @@ class OAuthProvider:
     supports_pkce: bool = True
     # Hook that reads the signed-in account's display name when the token response carries none
     account_lookup: str | None = None
+    # False: access comes from the app registration (GitHub Apps), so no scope list is offered
+    uses_scopes: bool = True
+    # True: a token without a refresh token is valid and kept as is (classic GitHub OAuth App tokens never expire)
+    refresh_optional: bool = False
 
     @property
     def uses_discovery_endpoint(self) -> bool:
         return bool(self.default_discovery_endpoint)
 
+
+# GitHub App sign-in takes only offline_access (expiring token + refresh token); select_account shows the picker
+_GITHUB_APP_SIGN_IN = {'refresh_scope': 'offline_access', 'authorize_params': {'prompt': 'select_account'},
+                       'supports_check_connection': True, 'uses_scopes': False,
+                       'refresh_optional': True}
+# OAuth App (D12): user-scoped token; refresh token only when the app turned token expiry on
+_GITHUB_OAUTH_SIGN_IN = {'authorize_params': {'prompt': 'select_account'}, 'supports_check_connection': True,
+                         'refresh_optional': True}
+_GITHUB_COMMON = {'credential_types': (), 'default_discovery_endpoint': '', 'discovery_endpoint_hint': '',
+                  'rotates_refresh_token': True, 'expired_errors': GITHUB_EXPIRED_ERRORS,
+                  'account_lookup': 'github_user', 'group': 'GitHub'}
+_GITHUB_COM = {'hosts': frozenset({'github.com'}), 'token_path': 'https://github.com/login/oauth/access_token',
+               'authorize_path': 'https://github.com/login/oauth/authorize'}
+_GITHUB_GHES = {'hosts': frozenset(), 'token_path': '/login/oauth/access_token',
+                'authorize_path': '/login/oauth/authorize', 'self_hosted': True,
+                'instance_url_hint': 'https://github.example.com (the GitHub Enterprise Server web address)'}
 
 OAUTH_PROVIDERS: dict[str, OAuthProvider] = {
     MICROSOFT_ENTRA: OAuthProvider(
@@ -145,6 +173,15 @@ OAUTH_PROVIDERS: dict[str, OAuthProvider] = {
         instance_url_hint='https://jira.example.com (base URL of the Jira or Confluence instance)',
         group='Atlassian',
     ),
+    GITHUB: OAuthProvider(label='GitHub (OAuth App, classic)', **_GITHUB_COMMON, **_GITHUB_COM,
+                          **_GITHUB_OAUTH_SIGN_IN),
+    # GitHub App user tokens reach only repos where the App is installed: 8 h access, 6 month rotating refresh
+    GITHUB_APP: OAuthProvider(label='GitHub (GitHub App, installed repos only)', **_GITHUB_COMMON,
+                              **_GITHUB_COM, **_GITHUB_APP_SIGN_IN),
+    GITHUB_ENTERPRISE: OAuthProvider(label='GitHub Enterprise Server (OAuth App, classic)', **_GITHUB_COMMON,
+                                     **_GITHUB_GHES, **_GITHUB_OAUTH_SIGN_IN),
+    GITHUB_ENTERPRISE_APP: OAuthProvider(label='GitHub Enterprise Server (GitHub App, installed repos only)',
+                                         **_GITHUB_COMMON, **_GITHUB_GHES, **_GITHUB_APP_SIGN_IN),
 }
 
 # Credential type -> providers of the apps it may reference; schema declarations are added on registration
@@ -232,7 +269,7 @@ def provider_credential_types(provider: 'OAuthProvider') -> tuple[str, ...]:
 
 
 # Types that also take a PAT: shareable, and a Default app never replaces their own sign-in
-PAT_CAPABLE_TYPES = frozenset({'jira', 'confluence'})
+PAT_CAPABLE_TYPES = frozenset({'jira', 'confluence', 'github'})
 # Self-hosted instance_url over http: admin opt-in for test instances only
 _HTTP_INSTANCE_URLS = {'allowed': False}
 
