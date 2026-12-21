@@ -20,6 +20,14 @@ def _schema(label, cloud_options, cloud_default):
         'login_fields': ['cloud_id', 'account']}}, 'properties': {}}
 
 
+ADO_SCOPE = '499b84ac-1321-427f-aa17-267ca6975798/.default'
+
+# Azure DevOps (#7922): PAT-first, signs in through the Microsoft Entra provider with the ADO resource scope
+ADO_SCHEMA = {'metadata': {'label': 'Ado', 'oauth': {
+    'providers': ['microsoft_entra'],
+    'scopes': {'microsoft_entra': {'checkbox_options': [_option(ADO_SCOPE)], 'default': [ADO_SCOPE]}},
+    'login_fields': ['account']}}, 'properties': {}}
+
 SCHEMAS = {
     'jira': _schema('Jira', ['read:jira-work', 'write:jira-work', 'read:jira-user', 'manage:jira-project'],
                     ['read:jira-work', 'write:jira-work', 'read:jira-user']),
@@ -33,6 +41,7 @@ SCHEMAS = {
         'scopes': {p: {'checkbox_options': [_option(o) for o in ('repo', 'read:org', 'read:user', 'workflow')],
                        'default': ['repo', 'read:org', 'read:user']} for p in ('github', 'github_enterprise')},
         'login_fields': ['account']}}, 'properties': {}},
+    'ado': ADO_SCHEMA,
 }
 
 
