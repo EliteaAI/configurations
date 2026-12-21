@@ -594,6 +594,106 @@ class Method:  # pylint: disable=E1101,R0903,W0201
         return result
 
     @web.method()
+    def migrate_service_prompt_pipeline_draft_starters(self, *args, **kwargs):
+        """Upgrade the 'generate_pipeline_draft' and 'edit_pipeline_draft' service prompts so that
+        AI pipeline drafts include a welcome message and chat starters (EL-7985).
+        Dry run is the default. Review the result, then run with dry_run=false to apply.
+        Param: [dry_run=false]
+
+        The current defaults ask the AI for two more fields in the draft:
+        - `welcome_message`: the first message the pipeline shows the user in chat (max 768 chars)
+        - `conversation_starters`: short example requests (each max 768 chars), at most
+          {max_conversation_starters} items
+
+        Without them, "Create pipeline with AI" and "Edit with AI" return a draft with no welcome
+        message and no chat starters.
+
+        ``ensure_default_service_prompts`` never updates existing rows, so this task overwrites a
+        row's prompt ONLY if it still matches one of the known past defaults (the ones without these
+        two fields) after stripping. A hand-edited prompt is left untouched and reported under
+        ``skipped_custom``; add `welcome_message`, `conversation_starters` and the
+        {max_conversation_starters} cap to it by hand to get them.
+
+        Idempotent: rows already on the current default are reported under ``up_to_date``.
+
+        Examples:
+            ""              - dry run (default): reports what would change, writes nothing
+            "dry_run=false" - live run
+        """
+        # pylint: disable=C0415
+        from ..models.pd.service_prompt_defaults import (
+            PIPELINE_PROMPT_PAST_DEFAULTS,
+            SERVICE_PROMPT_DEFAULTS,
+        )
+
+        keys = ("edit_pipeline_draft", "generate_pipeline_draft")
+        param = kwargs.get("param", "") or ""
+        dry_run = not any(seg.strip().lower() == "dry_run=false" for seg in param.split(";"))
+        prefix = "[DRY RUN] " if dry_run else ""
+        result = {"migrated": [], "up_to_date": [], "skipped_custom": [], "missing": [], "dry_run": dry_run}
+
+        try:
+            public_project_id = get_public_project_id()
+        except Exception:  # pylint: disable=W0703
+            log.exception("migrate_service_prompt_pipeline_draft_starters: failed to resolve public project id")
+            return {**result, "error": "failed to resolve public project id"}
+
+        if not public_project_id:
+            log.error("migrate_service_prompt_pipeline_draft_starters: public project id is not configured")
+            return {**result, "error": "public project id is not configured"}
+
+        try:
+            with db.get_session(public_project_id) as session:
+                for key in keys:
+                    cfg = session.query(Configuration).filter_by(
+                        elitea_title=key, type="service_prompt",
+                    ).first()
+                    if not cfg:
+                        result["missing"].append(key)
+                        continue
+
+                    current_prompt = ((cfg.data or {}).get("prompt") or "").strip()
+                    if current_prompt == SERVICE_PROMPT_DEFAULTS[key].strip():
+                        result["up_to_date"].append(key)
+                        continue
+                    if current_prompt not in {p.strip() for p in PIPELINE_PROMPT_PAST_DEFAULTS[key]}:
+                        log.warning(
+                            "%smigrate_service_prompt_pipeline_draft_starters: configuration id=%s (%s) "
+                            "does not match any known past default — assuming it was customized; "
+                            "leaving it untouched. Add welcome_message, conversation_starters and "
+                            "{max_conversation_starters} to it by hand if you want them in AI pipeline drafts.",
+                            prefix, cfg.id, key,
+                        )
+                        result["skipped_custom"].append(key)
+                        continue
+
+                    result["migrated"].append(key)
+                    log.info(
+                        "%smigrate_service_prompt_pipeline_draft_starters: configuration id=%s (%s) "
+                        "matches a past default — %s to the current template",
+                        prefix, cfg.id, key, "would update" if dry_run else "updating",
+                    )
+                    if not dry_run:
+                        updated_data = deepcopy(cfg.data or {})
+                        updated_data["prompt"] = SERVICE_PROMPT_DEFAULTS[key]
+                        cfg.data = updated_data
+                        flag_modified(cfg, "data")
+
+                if result["migrated"] and not dry_run:
+                    session.commit()
+        except Exception:  # pylint: disable=W0703
+            log.exception("migrate_service_prompt_pipeline_draft_starters: migration failed")
+            return {**result, "migrated": [], "error": "migration failed"}
+
+        log.info(
+            "%smigrate_service_prompt_pipeline_draft_starters: %s %s, up to date %s, skipped custom %s, "
+            "missing %s",
+            prefix, "would migrate" if dry_run else "migrated", result["migrated"],
+            result["up_to_date"], result["skipped_custom"], result["missing"],
+        )
+        return result
+
+    @web.method()
     def migrate_service_prompt_application_draft(self, *args, **kwargs):
         """Upgrade the 'generate_application_draft' and 'edit_application_draft' service prompts
         to the current defaults, which take the Chat Starters cap and the agent skill limit from the
