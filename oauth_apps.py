@@ -186,8 +186,10 @@ def app_scopes(app: dict, credential_type: str | None) -> list[str]:
 def consent_scopes(app: dict, credential_type: str | None) -> list[str]:
     """Scopes the consent page asks for: app_scopes plus the provider's refresh scope while refresh is on."""
     wanted, provider = app_scopes(app, credential_type), provider_of(app)
-    # A GitHub App has no access-token-only mode: it always asks for offline_access
-    keep = app.get('auto_refresh_token', True) or not provider.uses_scopes
+    # A GitHub App has no access-token-only mode, and a PAT-capable Entra login is kept by the platform (#7922):
+    # both always ask for offline_access
+    keep = (app.get('auto_refresh_token', True) or not provider.uses_scopes
+            or (provider is OAUTH_PROVIDERS[MICROSOFT_ENTRA] and credential_type in PAT_CAPABLE_TYPES))
     if provider.refresh_scope and keep and provider.refresh_scope not in wanted:
         wanted.append(provider.refresh_scope)
     wanted.extend(scope for scope in provider.identity_scopes if scope not in wanted)

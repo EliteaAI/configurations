@@ -323,7 +323,7 @@ def tier_default_updates(previous_data: dict, data: dict, project_id: int, secre
 # A stored login (refresh_token) was issued for these settings: once one changes, the token is refused
 # by the identity provider or belongs to another app, so an edit that keeps the old token drops it (#7491)
 LOGIN_BOUND_FIELDS = ('url', 'tenant_id', 'client_id', 'client_secret', 'oauth_discovery_endpoint',
-                      'oauth_app_id', 'token_endpoint', 'resource', 'base_url')
+                      'oauth_app_id', 'token_endpoint', 'resource', 'base_url', 'organization_url')
 
 
 def _is_secret_reference(value) -> bool:

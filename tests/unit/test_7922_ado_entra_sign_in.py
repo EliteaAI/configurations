@@ -88,10 +88,16 @@ def test_the_app_row_carries_the_entra_sign_in_target(modules, monkeypatch):
     assert row['pkce'] is True and 'client_secret' not in row
 
 
-def test_without_auto_refresh_no_offline_access_is_asked(modules, monkeypatch):
+def test_without_auto_refresh_ado_still_asks_for_offline_access(modules, monkeypatch):
+    # Main keeps the ADO login: without a refresh token the sign-in could never be saved
     _set_apps(modules, monkeypatch, {**ENTRA, 'auto_refresh_token': False})
     [row] = modules.apps.list_available_apps(1, 'ado')
-    assert 'offline_access' not in row['sign_in_scopes'] and 'openid' in row['sign_in_scopes']
+    assert {'offline_access', 'openid'} <= set(row['sign_in_scopes'])
+
+
+def test_without_auto_refresh_the_microsoft_types_ask_for_no_offline_access(modules):
+    app = {**ENTRA, 'auto_refresh_token': False}
+    assert 'offline_access' not in modules.apps.consent_scopes(app, 'teams')
 
 
 def test_the_microsoft_types_keep_their_app_rows(modules, monkeypatch):
@@ -122,6 +128,15 @@ def test_an_atlassian_stored_login_carries_no_scopes(modules, monkeypatch):
     config = type('C', (), {'data': cloud, 'label': 'a', 'project_id': 1})()
     monkeypatch.setattr(modules.apps, '_load_app', lambda app_id, fresh=False: config)
     assert 'scopes' not in modules.apps.stored_login_oauth({'oauth_app_id': 'app-1'}, 1, 'jira')
+
+
+def test_changing_the_organization_url_drops_the_ado_login(utils):
+    # The login was made for one organization: the token must never follow an edited URL to another host
+    old = {'organization_url': 'https://dev.azure.com/acme', 'oauth_app_id': 'app-1',
+           'refresh_token': '{{secret.rt}}'}
+    new = {**old, 'organization_url': 'https://attacker.example'}
+    assert utils.drop_unbound_login(old, new) == '{{secret.rt}}'
+    assert 'refresh_token' not in new
 
 
 # AC-2, AC-5: Main refreshes ADO logins itself, so a run never gets the refresh token or the client secret
