@@ -112,7 +112,8 @@ class OAuthProvider:
 
 # GitHub App sign-in takes only offline_access (expiring token + refresh token); select_account shows the picker
 _GITHUB_APP_SIGN_IN = {'refresh_scope': 'offline_access', 'authorize_params': {'prompt': 'select_account'},
-                       'supports_check_connection': True, 'uses_scopes': False}
+                       'supports_check_connection': True, 'uses_scopes': False,
+                       'refresh_optional': True}
 # OAuth App (D12): user-scoped token; refresh token only when the app turned token expiry on
 _GITHUB_OAUTH_SIGN_IN = {'authorize_params': {'prompt': 'select_account'}, 'supports_check_connection': True,
                          'refresh_optional': True}
@@ -172,12 +173,12 @@ OAUTH_PROVIDERS: dict[str, OAuthProvider] = {
         instance_url_hint='https://jira.example.com (base URL of the Jira or Confluence instance)',
         group='Atlassian',
     ),
-    GITHUB: OAuthProvider(label='GitHub (OAuth App, recommended)', **_GITHUB_COMMON, **_GITHUB_COM,
+    GITHUB: OAuthProvider(label='GitHub (OAuth App, classic)', **_GITHUB_COMMON, **_GITHUB_COM,
                           **_GITHUB_OAUTH_SIGN_IN),
     # GitHub App user tokens reach only repos where the App is installed: 8 h access, 6 month rotating refresh
     GITHUB_APP: OAuthProvider(label='GitHub (GitHub App, installed repos only)', **_GITHUB_COMMON,
                               **_GITHUB_COM, **_GITHUB_APP_SIGN_IN),
-    GITHUB_ENTERPRISE: OAuthProvider(label='GitHub Enterprise Server (OAuth App, recommended)', **_GITHUB_COMMON,
+    GITHUB_ENTERPRISE: OAuthProvider(label='GitHub Enterprise Server (OAuth App, classic)', **_GITHUB_COMMON,
                                      **_GITHUB_GHES, **_GITHUB_OAUTH_SIGN_IN),
     GITHUB_ENTERPRISE_APP: OAuthProvider(label='GitHub Enterprise Server (GitHub App, installed repos only)',
                                          **_GITHUB_COMMON, **_GITHUB_GHES, **_GITHUB_APP_SIGN_IN),

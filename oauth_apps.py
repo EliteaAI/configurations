@@ -186,7 +186,9 @@ def app_scopes(app: dict, credential_type: str | None) -> list[str]:
 def consent_scopes(app: dict, credential_type: str | None) -> list[str]:
     """Scopes the consent page asks for: app_scopes plus the provider's refresh scope while refresh is on."""
     wanted, provider = app_scopes(app, credential_type), provider_of(app)
-    if provider.refresh_scope and app.get('auto_refresh_token', True) and provider.refresh_scope not in wanted:
+    # A GitHub App has no access-token-only mode: it always asks for offline_access
+    keep = app.get('auto_refresh_token', True) or not provider.uses_scopes
+    if provider.refresh_scope and keep and provider.refresh_scope not in wanted:
         wanted.append(provider.refresh_scope)
     return wanted
 
@@ -555,6 +557,9 @@ def _check_instance_match(app: dict, data: dict) -> None:
     fixed = FIXED_API_BASE.get(app.get('provider'))
     if fixed and (data.get('base_url') or fixed).strip().rstrip('/').lower() != fixed:
         raise ConfigurationError('base_url', f"The selected app signs in at github.com; the base URL must be {fixed}")
+    if app.get('provider') in GITHUB_PROVIDERS and provider_of(app).self_hosted:
+        _pin_ghes_api_base(app, data)
+        return
     if not provider_of(app).self_hosted or not data.get('base_url'):
         return
     try:
@@ -564,6 +569,15 @@ def _check_instance_match(app: dict, data: dict) -> None:
     if not is_under_instance(base.geturl(), app.get('instance_url') or ''):
         raise ConfigurationError(
             'base_url', f"The selected app signs in at {app.get('instance_url')}; the base URL must be under it")
+
+
+def _pin_ghes_api_base(app: dict, data: dict) -> None:
+    # Sign-in, toolkit and revoke probe must all use the same API base: <instance>/api/v3
+    api_base = f"{(app.get('instance_url') or '').rstrip('/')}/api/v3"
+    given = (data.get('base_url') or '').strip().rstrip('/')
+    if given and given.lower() != api_base.lower():
+        raise ConfigurationError('base_url', f"The selected app signs in at {app.get('instance_url')}; the base URL must be {api_base}")
+    data['base_url'] = api_base
 
 
 def is_under_instance(base_url: str, instance_url: str) -> bool:

@@ -63,6 +63,8 @@ def test_github_com_credential_must_use_api_github_com(modules, monkeypatch, bas
 
 @pytest.mark.parametrize('base_url,ok', [
     ('https://ghe.corp.test/api/v3', True), ('https://api.github.com', False), ('https://other.test/api/v3', False),
+    # review: sign-in looks the account up at <instance>/api/v3, so the toolkit must use exactly that
+    ('https://ghe.corp.test', False), ('https://ghe.corp.test/org/repo', False),
 ])
 def test_enterprise_credential_must_be_under_its_instance(modules, monkeypatch, base_url, ok):
     _set_apps(modules, monkeypatch, GHES_APP)
@@ -73,6 +75,14 @@ def test_enterprise_credential_must_be_under_its_instance(modules, monkeypatch, 
     else:
         with pytest.raises(modules.error):
             modules.apps.strip_app_client_fields('github', data, 5)
+
+
+def test_enterprise_blank_base_url_is_set_to_the_api_base(modules, monkeypatch):
+    _set_apps(modules, monkeypatch, GHES_APP)
+    monkeypatch.setattr(modules.apps, '_load_app', lambda app_id, fresh=False: modules.apps._public_apps()[0])
+    data = {'oauth_app_id': 'uuid-Corp GHE', 'base_url': ''}
+    modules.apps.strip_app_client_fields('github', data, 5)
+    assert data['base_url'] == 'https://ghe.corp.test/api/v3'
 
 
 def test_a_pat_github_credential_is_untouched(modules, monkeypatch):
@@ -91,10 +101,12 @@ def test_github_app_option_asks_only_offline_access_and_the_account_picker(modul
     for provider in ('github_app', 'github_enterprise_app'):
         p = _pd().OAUTH_PROVIDERS[provider]
         assert p.refresh_scope == 'offline_access' and p.authorize_params == {'prompt': 'select_account'}
-        assert p.uses_scopes is False and p.refresh_optional is False and p.supports_check_connection
+        # review: an app with token expiry off returns no refresh token, which is kept as a non-expiring login
+        assert p.uses_scopes is False and p.refresh_optional is True and p.supports_check_connection
     app = {**GH_GITHUB_APP, 'auto_refresh_token': True}
     assert modules.apps.consent_scopes(app, 'github') == ['offline_access']
-    assert modules.apps.consent_scopes({**app, 'auto_refresh_token': False}, 'github') == []
+    # No access-token-only mode for GitHub Apps: the old off switch still asks for offline_access
+    assert modules.apps.consent_scopes({**app, 'auto_refresh_token': False}, 'github') == ['offline_access']
 
 
 def test_oauth_app_is_primary_with_user_scopes_and_optional_refresh(modules):
