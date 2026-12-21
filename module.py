@@ -116,6 +116,13 @@ class Module(module.ModuleModel):
                 "migrate_service_prompt_application_draft", migrate_application_draft_prompts,
                 group="R-2.0.9",
             )
+            migrate_pipeline_draft_starters = self._wrap_admin_task(
+                Method, "migrate_service_prompt_pipeline_draft_starters", self
+            )
+            this.for_module("admin").module.register_admin_task(
+                "migrate_service_prompt_pipeline_draft_starters", migrate_pipeline_draft_starters,
+                group="R-2.1.0",
+            )
         except Exception as e:
             log.exception("Failed to register admin tasks: %s", e)
 
@@ -142,6 +149,10 @@ class Module(module.ModuleModel):
             )
             this.for_module("admin").module.unregister_admin_task(
                 "migrate_service_prompt_application_draft", self.migrate_service_prompt_application_draft
+            )
+            this.for_module("admin").module.unregister_admin_task(
+                "migrate_service_prompt_pipeline_draft_starters",
+                self.migrate_service_prompt_pipeline_draft_starters,
             )
         except Exception as e:
             log.exception("Failed to unregister admin tasks: %s", e)
