@@ -26,9 +26,10 @@ GITHUB_PROVIDERS = frozenset({GITHUB, GITHUB_ENTERPRISE, GITHUB_APP, GITHUB_ENTE
 GITLAB = 'gitlab'
 GITLAB_SELF_MANAGED = 'gitlab_self_managed'
 GITLAB_PROVIDERS = frozenset({GITLAB, GITLAB_SELF_MANAGED})
+BITBUCKET_CLOUD = 'bitbucket_cloud'
 
 ProviderId = Literal['microsoft_entra', 'atlassian_cloud', 'atlassian_dc', 'github', 'github_enterprise',
-                     'github_app', 'github_enterprise_app', 'gitlab', 'gitlab_self_managed']
+                     'github_app', 'github_enterprise_app', 'gitlab', 'gitlab_self_managed', 'bitbucket_cloud']
 
 # Token endpoint errors that mean the stored login is gone and the user must sign in again
 BASE_EXPIRED_ERRORS = ('invalid_grant', 'invalid_client', 'unauthorized_client')
@@ -178,13 +179,15 @@ OAUTH_PROVIDERS: dict[str, OAuthProvider] = {
         default_discovery_endpoint='',
         discovery_endpoint_hint='',
         token_path='/rest/oauth2/latest/token',
+        # Bitbucket is opt-in: a project's own Jira app must not hide the public Bitbucket apps
+        default_credential_types=('jira', 'confluence'),
         authorize_path='/rest/oauth2/latest/authorize',
         rotates_refresh_token=True,
         self_hosted=True,
         # DC answers a refresh token it never issued with HTTP 500 and this message, no OAuth error code
         expired_errors=(*BASE_EXPIRED_ERRORS, 'Access token id not recognized'),
         account_lookup='atlassian_dc_myself',
-        instance_url_hint='https://jira.example.com (base URL of the Jira or Confluence instance)',
+        instance_url_hint='https://jira.example.com (base URL of the Jira, Confluence or Bitbucket instance)',
         group='Atlassian',
     ),
     GITHUB: OAuthProvider(label='GitHub (OAuth App, classic)', **_GITHUB_COMMON, **_GITHUB_COM,
@@ -201,6 +204,24 @@ OAUTH_PROVIDERS: dict[str, OAuthProvider] = {
     GITLAB_SELF_MANAGED: OAuthProvider(label='GitLab Self-Managed', **_GITLAB_COMMON, hosts=frozenset(),
                                        token_path='/oauth/token', authorize_path='/oauth/authorize', self_hosted=True,
                                        instance_url_hint='https://gitlab.example.com (the GitLab web address)'),
+    # Measured 2026-12-22: 2 h access, rotating refresh; scopes come from the workspace's OAuth client.
+    # Bitbucket Data Center signs in through atlassian_dc.
+    BITBUCKET_CLOUD: OAuthProvider(
+        label='Bitbucket Cloud',
+        credential_types=(),
+        hosts=frozenset({'bitbucket.org'}),
+        default_discovery_endpoint='',
+        discovery_endpoint_hint='',
+        token_path='https://bitbucket.org/site/oauth2/access_token',
+        authorize_path='https://bitbucket.org/site/oauth2/authorize',
+        rotates_refresh_token=True,
+        # A dead refresh token is answered with invalid_request
+        expired_errors=(*BASE_EXPIRED_ERRORS, 'invalid_request'),
+        account_lookup='bitbucket_cloud_user',
+        group='Atlassian',
+        supports_check_connection=True,
+        uses_scopes=False,
+    ),
 }
 
 # Credential type -> providers of the apps it may reference; schema declarations are added on registration
@@ -288,7 +309,7 @@ def provider_credential_types(provider: 'OAuthProvider') -> tuple[str, ...]:
 
 
 # Types that also take a PAT: shareable, and a Default app never replaces their own sign-in
-PAT_CAPABLE_TYPES = frozenset({'jira', 'confluence', 'github', 'gitlab', 'ado'})
+PAT_CAPABLE_TYPES = frozenset({'jira', 'confluence', 'github', 'gitlab', 'ado', 'bitbucket'})
 # Self-hosted instance_url over http: admin opt-in for test instances only
 _HTTP_INSTANCE_URLS = {'allowed': False}
 

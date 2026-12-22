@@ -20,7 +20,7 @@ from .exceptions import ConfigurationError, handle_validation_error
 from .local_tools import db, event_manager, log, purge_secrets, VaultClient
 from .models.configuration import Configuration
 from .models.pd.oauth_app import (
-    CREDENTIAL_PROVIDERS, GITHUB, GITHUB_APP, GITHUB_PROVIDERS, GITLAB, GITLAB_PROVIDERS, MICROSOFT_ENTRA, OAUTH_APP_TOOLKIT_TYPES, OAUTH_APP_TYPE,
+    BITBUCKET_CLOUD, CREDENTIAL_PROVIDERS, GITHUB, GITHUB_APP, GITHUB_PROVIDERS, GITLAB, GITLAB_PROVIDERS, MICROSOFT_ENTRA, OAUTH_APP_TOOLKIT_TYPES, OAUTH_APP_TYPE,
     OAUTH_PROVIDERS, PAT_CAPABLE_TYPES, OAuthApp, authorize_endpoint, default_credential_types,
     normalize_instance_url, oauth_declaration, provider_credential_types, provider_id_of, pinned_token_endpoint, provider_of, serves, token_endpoint,
 )
@@ -554,14 +554,14 @@ def strip_app_client_fields(config_type: str | None, data: dict | None, project_
     reason = unavailable_reason(_app_view(config) if config else None, project_id, config_type)
     if reason:
         raise ConfigurationError(APP_REFERENCE_FIELD, reason)
-    _check_instance_match(config.data or {}, data)
+    _check_instance_match(config.data or {}, data, config_type)
 
 
 # Fixed API host of a provider whose token the credential's base_url receives (#7923)
 FIXED_API_BASE = {GITHUB: 'https://api.github.com', GITHUB_APP: 'https://api.github.com'}
 
 
-def _check_instance_match(app: dict, data: dict) -> None:
+def _check_instance_match(app: dict, data: dict, config_type: str | None = None) -> None:
     """A Data Center app signs in at its own instance: the credential must point at that instance."""
     fixed = FIXED_API_BASE.get(app.get('provider'))
     if fixed and (data.get('base_url') or fixed).strip().rstrip('/').lower() != fixed:
@@ -571,6 +571,9 @@ def _check_instance_match(app: dict, data: dict) -> None:
         return
     if app.get('provider') in GITLAB_PROVIDERS:
         _pin_gitlab_url(app, data)
+        return
+    if config_type == 'bitbucket':
+        _pin_bitbucket_url(app, data)
         return
     if not provider_of(app).self_hosted or not data.get('base_url'):
         return
@@ -598,6 +601,22 @@ def _pin_gitlab_url(app: dict, data: dict) -> None:
     given = (data.get('url') or '').strip().rstrip('/')
     if given and given.lower() != expected.lower():
         raise ConfigurationError('url', f"The selected app signs in at {expected}; the GitLab URL must be {expected}")
+    data['url'] = expected
+
+
+BITBUCKET_CLOUD_API = 'https://api.bitbucket.org'
+
+
+def _pin_bitbucket_url(app: dict, data: dict) -> None:
+    # Cloud takes signed-in calls on its API host only; a Data Center token belongs to the app's instance
+    given = (data.get('url') or '').strip().rstrip('/')
+    if app.get('provider') == BITBUCKET_CLOUD:
+        expected, allowed = BITBUCKET_CLOUD_API, ('', 'https://bitbucket.org', BITBUCKET_CLOUD_API)
+    else:
+        expected = (app.get('instance_url') or '').rstrip('/')
+        allowed = ('', expected.lower())
+    if given.lower() not in allowed:
+        raise ConfigurationError('url', f"The selected app signs in at {expected}; the Bitbucket URL must be {expected}")
     data['url'] = expected
 
 
@@ -826,7 +845,29 @@ def _check_gitlab_connection(data: dict) -> dict:
     return {'success': False, 'message': f"Unexpected answer from GitLab ({error or response.status_code})"}
 
 
+def _check_bitbucket_connection(data: dict) -> dict:
+    """A dummy code with the app's client: Bitbucket Cloud checks the client before the code."""
+    import requests
+    secret = VaultClient(get_public_project_id()).unsecret(data.get('client_secret'))
+    try:
+        response = requests.post(token_endpoint(data), timeout=15, allow_redirects=False, data={
+            'grant_type': 'authorization_code', 'client_id': data.get('client_id'), 'client_secret': secret,
+            'code': 'elitea-check'})
+        body = response.json()
+    except Exception as e:  # pylint: disable=W0703
+        log.warning(f'Bitbucket app check failed: {type(e).__name__}')
+        return {'success': False, 'message': 'Bitbucket could not be reached'}
+    error = body.get('error') if isinstance(body, dict) else None
+    if error == 'invalid_grant':
+        return {'success': True, 'message': 'The client ID and secret are valid'}
+    # An unknown client ID is reported as invalid_request, a wrong secret as unauthorized_client
+    if error in ('unauthorized_client', 'invalid_client', 'invalid_request'):
+        return {'success': False, 'message': 'Bitbucket refused the client ID or secret'}
+    return {'success': False, 'message': f"Unexpected answer from Bitbucket ({error or response.status_code})"}
+
+
 _CONNECTION_CHECKS = {MICROSOFT_ENTRA: _check_entra_connection,
+                      BITBUCKET_CLOUD: _check_bitbucket_connection,
                       **{provider_id: _check_gitlab_connection for provider_id in GITLAB_PROVIDERS},
                       **{provider_id: _check_github_connection for provider_id in GITHUB_PROVIDERS}}
 

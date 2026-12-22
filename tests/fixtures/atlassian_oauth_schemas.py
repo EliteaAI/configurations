@@ -41,6 +41,13 @@ SCHEMAS = {
         'scopes': {p: {'checkbox_options': [_option(o) for o in ('repo', 'read:org', 'read:user', 'workflow')],
                        'default': ['repo', 'read:org', 'read:user']} for p in ('github', 'github_enterprise')},
         'login_fields': ['account']}}, 'properties': {}},
+    # #7925: mirrors elitea_sdk/configurations/bitbucket.py; Cloud declares no scopes (they live on its OAuth client)
+    'bitbucket': {'metadata': {'label': 'Bitbucket', 'oauth': {
+        'providers': ['bitbucket_cloud', 'atlassian_dc'],
+        'scopes': {'atlassian_dc': {'checkbox_options': [_option(o) for o in ('REPO_READ', 'REPO_WRITE', 'REPO_ADMIN',
+                                                                              'PROJECT_ADMIN')],
+                                    'default': ['REPO_WRITE']}},
+        'login_fields': ['account']}}, 'properties': {}},
     # #7924: mirrors elitea_sdk/configurations/gitlab.py
     'gitlab': {'metadata': {'label': 'GitLab', 'oauth': {
         'providers': ['gitlab', 'gitlab_self_managed'],
