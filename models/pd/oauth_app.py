@@ -23,9 +23,12 @@ GITHUB_ENTERPRISE = 'github_enterprise'
 GITHUB_APP = 'github_app'
 GITHUB_ENTERPRISE_APP = 'github_enterprise_app'
 GITHUB_PROVIDERS = frozenset({GITHUB, GITHUB_ENTERPRISE, GITHUB_APP, GITHUB_ENTERPRISE_APP})
+GITLAB = 'gitlab'
+GITLAB_SELF_MANAGED = 'gitlab_self_managed'
+GITLAB_PROVIDERS = frozenset({GITLAB, GITLAB_SELF_MANAGED})
 
 ProviderId = Literal['microsoft_entra', 'atlassian_cloud', 'atlassian_dc', 'github', 'github_enterprise',
-                     'github_app', 'github_enterprise_app']
+                     'github_app', 'github_enterprise_app', 'gitlab', 'gitlab_self_managed']
 
 # Token endpoint errors that mean the stored login is gone and the user must sign in again
 BASE_EXPIRED_ERRORS = ('invalid_grant', 'invalid_client', 'unauthorized_client')
@@ -126,6 +129,11 @@ _GITHUB_GHES = {'hosts': frozenset(), 'token_path': '/login/oauth/access_token',
                 'authorize_path': '/login/oauth/authorize', 'self_hosted': True,
                 'instance_url_hint': 'https://github.example.com (the GitHub Enterprise Server web address)'}
 
+# GitLab (Doorkeeper, measured 2026-12-21): 2 h access, refresh revokes old access and refresh tokens at once
+_GITLAB_COMMON = {'credential_types': (), 'default_discovery_endpoint': '', 'discovery_endpoint_hint': '',
+                  'rotates_refresh_token': True, 'account_lookup': 'gitlab_user', 'group': 'GitLab',
+                  'supports_check_connection': True}
+
 OAUTH_PROVIDERS: dict[str, OAuthProvider] = {
     MICROSOFT_ENTRA: OAuthProvider(
         label='Microsoft Entra ID',
@@ -182,6 +190,11 @@ OAUTH_PROVIDERS: dict[str, OAuthProvider] = {
                                      **_GITHUB_GHES, **_GITHUB_OAUTH_SIGN_IN),
     GITHUB_ENTERPRISE_APP: OAuthProvider(label='GitHub Enterprise Server (GitHub App, installed repos only)',
                                          **_GITHUB_COMMON, **_GITHUB_GHES, **_GITHUB_APP_SIGN_IN),
+    GITLAB: OAuthProvider(label='GitLab.com', **_GITLAB_COMMON, hosts=frozenset({'gitlab.com'}),
+                          token_path='https://gitlab.com/oauth/token', authorize_path='https://gitlab.com/oauth/authorize'),
+    GITLAB_SELF_MANAGED: OAuthProvider(label='GitLab Self-Managed', **_GITLAB_COMMON, hosts=frozenset(),
+                                       token_path='/oauth/token', authorize_path='/oauth/authorize', self_hosted=True,
+                                       instance_url_hint='https://gitlab.example.com (the GitLab web address)'),
 }
 
 # Credential type -> providers of the apps it may reference; schema declarations are added on registration
@@ -269,7 +282,7 @@ def provider_credential_types(provider: 'OAuthProvider') -> tuple[str, ...]:
 
 
 # Types that also take a PAT: shareable, and a Default app never replaces their own sign-in
-PAT_CAPABLE_TYPES = frozenset({'jira', 'confluence', 'github'})
+PAT_CAPABLE_TYPES = frozenset({'jira', 'confluence', 'github', 'gitlab'})
 # Self-hosted instance_url over http: admin opt-in for test instances only
 _HTTP_INSTANCE_URLS = {'allowed': False}
 
