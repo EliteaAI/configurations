@@ -107,6 +107,8 @@ class OAuthProvider:
     uses_scopes: bool = True
     # True: a token without a refresh token is valid and kept as is (classic GitHub OAuth App tokens never expire)
     refresh_optional: bool = False
+    # OpenID scopes the consent page adds for an id_token, which names the account ("Connected as")
+    identity_scopes: tuple[str, ...] = ()
 
     @property
     def uses_discovery_endpoint(self) -> bool:
@@ -148,6 +150,10 @@ OAUTH_PROVIDERS: dict[str, OAuthProvider] = {
         normalize_free_scopes=normalize_graph_scopes,
         group='Microsoft',
         supports_check_connection=True,
+        # Read only by the app-row consent of the PAT-capable types (Azure DevOps, #7922); the Microsoft types
+        # sign in through their own flow
+        refresh_scope='offline_access',
+        identity_scopes=('openid', 'profile'),
     ),
     ATLASSIAN_CLOUD: OAuthProvider(
         label='Atlassian Cloud',
@@ -282,7 +288,7 @@ def provider_credential_types(provider: 'OAuthProvider') -> tuple[str, ...]:
 
 
 # Types that also take a PAT: shareable, and a Default app never replaces their own sign-in
-PAT_CAPABLE_TYPES = frozenset({'jira', 'confluence', 'github', 'gitlab'})
+PAT_CAPABLE_TYPES = frozenset({'jira', 'confluence', 'github', 'gitlab', 'ado'})
 # Self-hosted instance_url over http: admin opt-in for test instances only
 _HTTP_INSTANCE_URLS = {'allowed': False}
 

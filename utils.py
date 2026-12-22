@@ -36,7 +36,7 @@ class _ServerSavedLoginTypes(frozenset):
 SERVER_SAVED_LOGIN_TYPES = _ServerSavedLoginTypes({"mcp_login", "dataverse"})
 # Main refreshes these mid-run (#7918), so their refresh token and client secret never reach a toolkit
 PLATFORM_REFRESHED_TYPES = frozenset({"dataverse", "outlook", "teams", "sharepoint", "ms_graph", "jira", "confluence",
-                                      "github", "gitlab"})
+                                      "github", "gitlab", "ado"})
 EXPANSION_HIDDEN_LOGIN_TYPES = frozenset({"mcp_login", *PLATFORM_REFRESHED_TYPES})
 # The login part of a credential: written by the sign-in exchange only, never by a credential POST/PUT
 LOGIN_ONLY_FIELDS = ("refresh_token", "account")
@@ -323,7 +323,7 @@ def tier_default_updates(previous_data: dict, data: dict, project_id: int, secre
 # A stored login (refresh_token) was issued for these settings: once one changes, the token is refused
 # by the identity provider or belongs to another app, so an edit that keeps the old token drops it (#7491)
 LOGIN_BOUND_FIELDS = ('url', 'tenant_id', 'client_id', 'client_secret', 'oauth_discovery_endpoint',
-                      'oauth_app_id', 'token_endpoint', 'resource', 'base_url')
+                      'oauth_app_id', 'token_endpoint', 'resource', 'base_url', 'organization_url')
 
 
 def _is_secret_reference(value) -> bool:
@@ -904,7 +904,7 @@ def get_stored_login(project_id: int, user_id, configuration_uuid: str, expected
             login['cloud_id'] = facts['cloud_id']
         if facts.get('token_kind'):
             login['token_kind'] = facts['token_kind']   # 'access': a non-expiring token kept in the login slot
-        oauth = stored_login_oauth(data, config.project_id)
+        oauth = stored_login_oauth(data, config.project_id, config.type)
         if oauth:
             login['oauth'] = oauth
         return login

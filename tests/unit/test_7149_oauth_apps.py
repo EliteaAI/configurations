@@ -697,7 +697,8 @@ def test_catalog_is_read_from_the_credential_schemas(schemas):
     assert provider['id'] == 'microsoft_entra'
     assert provider['default_discovery_endpoint'] == 'https://login.microsoftonline.com/organizations'
     types = {item['type']: item for item in provider['credential_types']}
-    assert list(types) == ['teams', 'outlook', 'sharepoint', 'ms_graph']
+    # Built-in types first, then the schema-declared ones (Azure DevOps, #7922)
+    assert list(types) == ['teams', 'outlook', 'sharepoint', 'ms_graph', 'ado']
     assert types['teams']['label'] == 'Teams'
     assert types['teams']['default_scopes'] == ['Chat.Read']
     assert types['teams']['options'][1]['admin_consent'] is True

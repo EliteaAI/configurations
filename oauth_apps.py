@@ -186,10 +186,13 @@ def app_scopes(app: dict, credential_type: str | None) -> list[str]:
 def consent_scopes(app: dict, credential_type: str | None) -> list[str]:
     """Scopes the consent page asks for: app_scopes plus the provider's refresh scope while refresh is on."""
     wanted, provider = app_scopes(app, credential_type), provider_of(app)
-    # A GitHub App has no access-token-only mode: it always asks for offline_access
-    keep = app.get('auto_refresh_token', True) or not provider.uses_scopes
+    # A GitHub App has no access-token-only mode, and a PAT-capable Entra login is kept by the platform (#7922):
+    # both always ask for offline_access
+    keep = (app.get('auto_refresh_token', True) or not provider.uses_scopes
+            or (provider is OAUTH_PROVIDERS[MICROSOFT_ENTRA] and credential_type in PAT_CAPABLE_TYPES))
     if provider.refresh_scope and keep and provider.refresh_scope not in wanted:
         wanted.append(provider.refresh_scope)
+    wanted.extend(scope for scope in provider.identity_scopes if scope not in wanted)
     return wanted
 
 
@@ -231,10 +234,13 @@ def resolve_app_client(app_id, project_id: int | None, credential_type: str | No
     }
 
 
-def stored_login_oauth(data: dict | None, project_id: int | None = None) -> dict | None:
+def stored_login_oauth(data: dict | None, project_id: int | None = None,
+                       credential_type: str | None = None) -> dict | None:
     """Provider facts Main needs to refresh a stored login of a credential that points at an OAuth app, else None.
 
     The token endpoint is re-checked against the write-time rules, so the secret never goes to an unpinned host.
+    An Entra login also carries the app's scopes: Entra issues the refreshed token for the resource the refresh
+    names, so an Azure DevOps login must ask for Azure DevOps again (#7922).
     """
     if not app_reference(data):
         return None
@@ -248,12 +254,15 @@ def stored_login_oauth(data: dict | None, project_id: int | None = None) -> dict
     except ValueError as e:
         log.warning('stored_login_oauth: app %s refused: %s', app_reference(data), e)
         return None
-    return {
+    oauth = {
         'provider': app.get('provider') or MICROSOFT_ENTRA,
         'token_endpoint': endpoint,
         'rotates_refresh_token': provider.rotates_refresh_token,
         'expired_errors': list(provider.expired_errors),
     }
+    if oauth['provider'] == MICROSOFT_ENTRA and credential_type:
+        oauth['scopes'] = app_scopes(app, credential_type)
+    return oauth
 
 
 def oauth_login_types() -> list[str]:
