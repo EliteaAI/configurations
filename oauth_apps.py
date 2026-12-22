@@ -20,7 +20,7 @@ from .exceptions import ConfigurationError, handle_validation_error
 from .local_tools import db, event_manager, log, purge_secrets, VaultClient
 from .models.configuration import Configuration
 from .models.pd.oauth_app import (
-    CREDENTIAL_PROVIDERS, GITHUB, GITHUB_APP, GITHUB_PROVIDERS, MICROSOFT_ENTRA, OAUTH_APP_TOOLKIT_TYPES, OAUTH_APP_TYPE,
+    CREDENTIAL_PROVIDERS, GITHUB, GITHUB_APP, GITHUB_PROVIDERS, GITLAB, GITLAB_PROVIDERS, MICROSOFT_ENTRA, OAUTH_APP_TOOLKIT_TYPES, OAUTH_APP_TYPE,
     OAUTH_PROVIDERS, PAT_CAPABLE_TYPES, OAuthApp, authorize_endpoint, default_credential_types,
     normalize_instance_url, oauth_declaration, provider_credential_types, provider_id_of, pinned_token_endpoint, provider_of, serves, token_endpoint,
 )
@@ -569,6 +569,9 @@ def _check_instance_match(app: dict, data: dict) -> None:
     if app.get('provider') in GITHUB_PROVIDERS and provider_of(app).self_hosted:
         _pin_ghes_api_base(app, data)
         return
+    if app.get('provider') in GITLAB_PROVIDERS:
+        _pin_gitlab_url(app, data)
+        return
     if not provider_of(app).self_hosted or not data.get('base_url'):
         return
     try:
@@ -587,6 +590,15 @@ def _pin_ghes_api_base(app: dict, data: dict) -> None:
     if given and given.lower() != api_base.lower():
         raise ConfigurationError('base_url', f"The selected app signs in at {app.get('instance_url')}; the base URL must be {api_base}")
     data['base_url'] = api_base
+
+
+def _pin_gitlab_url(app: dict, data: dict) -> None:
+    # The GitLab credential's `url` is the web address the token belongs to; blank takes the app's
+    expected = 'https://gitlab.com' if app.get('provider') == GITLAB else (app.get('instance_url') or '').rstrip('/')
+    given = (data.get('url') or '').strip().rstrip('/')
+    if given and given.lower() != expected.lower():
+        raise ConfigurationError('url', f"The selected app signs in at {expected}; the GitLab URL must be {expected}")
+    data['url'] = expected
 
 
 def is_under_instance(base_url: str, instance_url: str) -> bool:
@@ -794,7 +806,28 @@ def _check_github_connection(data: dict) -> dict:
     return {'success': False, 'message': f"Unexpected answer from GitHub ({error or response.status_code})"}
 
 
+def _check_gitlab_connection(data: dict) -> dict:
+    """A dummy code with the app's client: GitLab checks the client (401 invalid_client) before the code."""
+    import requests
+    secret = VaultClient(get_public_project_id()).unsecret(data.get('client_secret'))
+    try:
+        response = requests.post(token_endpoint(data), timeout=15, allow_redirects=False, data={
+            'grant_type': 'authorization_code', 'client_id': data.get('client_id'), 'client_secret': secret,
+            'code': 'elitea-check', 'redirect_uri': 'https://elitea.invalid/check'})
+        body = response.json()
+    except Exception as e:  # pylint: disable=W0703
+        log.warning(f'GitLab app check failed: {type(e).__name__}')
+        return {'success': False, 'message': 'GitLab could not be reached'}
+    error = body.get('error') if isinstance(body, dict) else None
+    if error == 'invalid_grant':
+        return {'success': True, 'message': 'The client ID and secret are valid'}
+    if error == 'invalid_client':
+        return {'success': False, 'message': 'GitLab refused the client ID or secret'}
+    return {'success': False, 'message': f"Unexpected answer from GitLab ({error or response.status_code})"}
+
+
 _CONNECTION_CHECKS = {MICROSOFT_ENTRA: _check_entra_connection,
+                      **{provider_id: _check_gitlab_connection for provider_id in GITLAB_PROVIDERS},
                       **{provider_id: _check_github_connection for provider_id in GITHUB_PROVIDERS}}
 
 

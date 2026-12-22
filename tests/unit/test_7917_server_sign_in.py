@@ -19,7 +19,7 @@ def test_7917_every_sign_in_type_is_server_saved(utils, config_type):
 
 
 def test_7917_pat_types_are_not_server_saved(utils):
-    assert 'gitlab' not in utils.SERVER_SAVED_LOGIN_TYPES
+    assert 'bitbucket' not in utils.SERVER_SAVED_LOGIN_TYPES
 
 
 def test_7917_read_hides_the_refresh_token(utils):
@@ -32,7 +32,7 @@ def test_7917_read_without_a_login_says_so(utils):
 
 
 def test_7917_read_of_other_types_is_untouched(utils):
-    item = {'type': 'gitlab', 'data': {'refresh_token': 'kept-as-is'}}
+    item = {'type': 'bitbucket', 'data': {'refresh_token': 'kept-as-is'}}
     assert utils.hide_stored_login(item)['data'] == {'refresh_token': 'kept-as-is'}
 
 
@@ -144,7 +144,7 @@ def test_7917_create_drops_forged_sign_in_facts(api):
 
 
 def test_7917_pat_types_keep_the_old_rules(api):
-    api.stored_type = "gitlab"
+    api.stored_type = "bitbucket"
     api.json = {"data": {"refresh_token": "x"}}
     assert api.load("configuration").put(project_id=7, config_id=5)[1] == 200
 
@@ -192,7 +192,7 @@ def test_7917_an_edited_client_or_tenant_is_never_tested_with_the_old_login(chec
 
 def test_7917_no_reference_or_another_type_gets_nothing(check):
     assert check({'client_id': 'c1'}, uuid_=None) is None
-    assert check({'client_id': 'c1'}, type_='gitlab') is None
+    assert check({'client_id': 'c1'}, type_='bitbucket') is None
     # mcp_login keeps its own path: its login is never put into an expanded payload
     assert check({'client_id': 'c1'}, type_='mcp_login') is None
 
@@ -241,7 +241,7 @@ def test_7917_an_edit_of_a_credential_without_a_login_pins_none(api):
 
 
 def test_7917_other_types_are_not_pinned(api):
-    api.stored_type = "gitlab"
+    api.stored_type = "bitbucket"
     api.json = {"data": {"token": "x"}}
     api.load("configuration").put(project_id=7, config_id=5)
     assert api.store_args[0][1]["expected_login_reference"] is False

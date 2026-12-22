@@ -41,6 +41,13 @@ SCHEMAS = {
         'scopes': {p: {'checkbox_options': [_option(o) for o in ('repo', 'read:org', 'read:user', 'workflow')],
                        'default': ['repo', 'read:org', 'read:user']} for p in ('github', 'github_enterprise')},
         'login_fields': ['account']}}, 'properties': {}},
+    # #7924: mirrors elitea_sdk/configurations/gitlab.py
+    'gitlab': {'metadata': {'label': 'GitLab', 'oauth': {
+        'providers': ['gitlab', 'gitlab_self_managed'],
+        'scopes': {p: {'checkbox_options': [_option(o) for o in ('api', 'read_api', 'read_repository',
+                                                                 'write_repository', 'read_user')],
+                       'default': ['api', 'read_user']} for p in ('gitlab', 'gitlab_self_managed')},
+        'login_fields': ['account']}}, 'properties': {}},
     'ado': ADO_SCHEMA,
 }
 
