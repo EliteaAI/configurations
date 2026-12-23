@@ -55,6 +55,15 @@ SCHEMAS = {
                                                                  'write_repository', 'read_user')],
                        'default': ['api', 'read_user']} for p in ('gitlab', 'gitlab_self_managed')},
         'login_fields': ['account']}}, 'properties': {}},
+    # #7926: mirrors elitea_sdk/configurations/figma.py; folders:read is offered but off by default
+    'figma': {'metadata': {'label': 'Figma', 'oauth': {
+        'providers': ['figma'],
+        'scopes': {'figma': {'checkbox_options': [_option(o) for o in (
+            'current_user:read', 'file_content:read', 'file_versions:read', 'file_comments:read',
+            'file_comments:write', 'folders:read')],
+            'default': ['current_user:read', 'file_content:read', 'file_versions:read', 'file_comments:read',
+                        'file_comments:write']}},
+        'login_fields': ['account']}}, 'properties': {}},
     'ado': ADO_SCHEMA,
 }
 

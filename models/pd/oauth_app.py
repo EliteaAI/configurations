@@ -27,9 +27,11 @@ GITLAB = 'gitlab'
 GITLAB_SELF_MANAGED = 'gitlab_self_managed'
 GITLAB_PROVIDERS = frozenset({GITLAB, GITLAB_SELF_MANAGED})
 BITBUCKET_CLOUD = 'bitbucket_cloud'
+FIGMA = 'figma'
 
 ProviderId = Literal['microsoft_entra', 'atlassian_cloud', 'atlassian_dc', 'github', 'github_enterprise',
-                     'github_app', 'github_enterprise_app', 'gitlab', 'gitlab_self_managed', 'bitbucket_cloud']
+                     'github_app', 'github_enterprise_app', 'gitlab', 'gitlab_self_managed', 'bitbucket_cloud',
+                     'figma']
 
 # Token endpoint errors that mean the stored login is gone and the user must sign in again
 BASE_EXPIRED_ERRORS = ('invalid_grant', 'invalid_client', 'unauthorized_client')
@@ -222,6 +224,19 @@ OAUTH_PROVIDERS: dict[str, OAuthProvider] = {
         supports_check_connection=True,
         uses_scopes=False,
     ),
+    # 90-day access token, reusable refresh token; a refresh kills the user's previous token of this app
+    FIGMA: OAuthProvider(
+        label='Figma',
+        credential_types=(),
+        hosts=frozenset({'api.figma.com'}),
+        default_discovery_endpoint='',
+        discovery_endpoint_hint='',
+        token_path='https://api.figma.com/v1/oauth/token',
+        authorize_path='https://www.figma.com/oauth',
+        account_lookup='figma_me',
+        group='Figma',
+        supports_check_connection=True,
+    ),
 }
 
 # Credential type -> providers of the apps it may reference; schema declarations are added on registration
@@ -309,7 +324,7 @@ def provider_credential_types(provider: 'OAuthProvider') -> tuple[str, ...]:
 
 
 # Types that also take a PAT: shareable, and a Default app never replaces their own sign-in
-PAT_CAPABLE_TYPES = frozenset({'jira', 'confluence', 'github', 'gitlab', 'ado', 'bitbucket'})
+PAT_CAPABLE_TYPES = frozenset({'jira', 'confluence', 'github', 'gitlab', 'ado', 'bitbucket', 'figma'})
 # Self-hosted instance_url over http: admin opt-in for test instances only
 _HTTP_INSTANCE_URLS = {'allowed': False}
 

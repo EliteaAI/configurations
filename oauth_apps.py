@@ -20,7 +20,7 @@ from .exceptions import ConfigurationError, handle_validation_error
 from .local_tools import db, event_manager, log, purge_secrets, VaultClient
 from .models.configuration import Configuration
 from .models.pd.oauth_app import (
-    BITBUCKET_CLOUD, CREDENTIAL_PROVIDERS, GITHUB, GITHUB_APP, GITHUB_PROVIDERS, GITLAB, GITLAB_PROVIDERS, MICROSOFT_ENTRA, OAUTH_APP_TOOLKIT_TYPES, OAUTH_APP_TYPE,
+    BITBUCKET_CLOUD, CREDENTIAL_PROVIDERS, FIGMA, GITHUB, GITHUB_APP, GITHUB_PROVIDERS, GITLAB, GITLAB_PROVIDERS, MICROSOFT_ENTRA, OAUTH_APP_TOOLKIT_TYPES, OAUTH_APP_TYPE,
     OAUTH_PROVIDERS, PAT_CAPABLE_TYPES, OAuthApp, authorize_endpoint, default_credential_types,
     normalize_instance_url, oauth_declaration, provider_credential_types, provider_id_of, pinned_token_endpoint, provider_of, serves, token_endpoint,
 )
@@ -866,8 +866,29 @@ def _check_bitbucket_connection(data: dict) -> dict:
     return {'success': False, 'message': f"Unexpected answer from Bitbucket ({error or response.status_code})"}
 
 
+def _check_figma_connection(data: dict) -> dict:
+    """A dummy code with the app's client: Figma checks the client (401 invalid_client) before the code."""
+    import requests
+    secret = VaultClient(get_public_project_id()).unsecret(data.get('client_secret'))
+    try:
+        response = requests.post(token_endpoint(data), timeout=15, allow_redirects=False, data={
+            'grant_type': 'authorization_code', 'client_id': data.get('client_id'), 'client_secret': secret,
+            'code': 'elitea-check', 'redirect_uri': 'https://elitea.invalid/check'})
+        body = response.json()
+    except Exception as e:  # pylint: disable=W0703
+        log.warning(f'Figma app check failed: {type(e).__name__}')
+        return {'success': False, 'message': 'Figma could not be reached'}
+    error = body.get('error') if isinstance(body, dict) else None
+    if error == 'invalid_grant':
+        return {'success': True, 'message': 'The client ID and secret are valid'}
+    if error == 'invalid_client':
+        return {'success': False, 'message': 'Figma refused the client ID or secret'}
+    return {'success': False, 'message': f"Unexpected answer from Figma ({error or response.status_code})"}
+
+
 _CONNECTION_CHECKS = {MICROSOFT_ENTRA: _check_entra_connection,
                       BITBUCKET_CLOUD: _check_bitbucket_connection,
+                      FIGMA: _check_figma_connection,
                       **{provider_id: _check_gitlab_connection for provider_id in GITLAB_PROVIDERS},
                       **{provider_id: _check_github_connection for provider_id in GITHUB_PROVIDERS}}
 
