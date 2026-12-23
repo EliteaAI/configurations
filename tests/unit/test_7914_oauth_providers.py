@@ -133,7 +133,7 @@ def test_catalog_says_which_providers_support_the_check(modules, monkeypatch):
     flags = {p['id']: p['supports_check_connection'] for p in modules.apps.oauth_provider_catalog()}
     assert flags == {'microsoft_entra': True, 'atlassian_cloud': False, 'atlassian_dc': False,
                      'github': True, 'github_enterprise': True, 'github_app': True, 'github_enterprise_app': True,
-                     'gitlab': True, 'gitlab_self_managed': True, 'bitbucket_cloud': True}
+                     'gitlab': True, 'gitlab_self_managed': True, 'bitbucket_cloud': True, 'figma': True}
 
 
 def test_7920_scopes_come_from_the_schema_declaration(modules):
